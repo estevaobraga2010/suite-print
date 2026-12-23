@@ -1,11 +1,29 @@
 use super::*;
-const BG: u32 = 0x101a21;
-const PANEL: u32 = 0x1c3039;
-const LINE: u32 = 0x304952;
-const FG: u32 = 0xeff8f9;
-const SOFT: u32 = 0xa8c2c9;
-const MINT: u32 = 0x77ebc9;
-const DARK: u32 = 0x0c302d;
+
+// Neutral obsidian-graphite palette with restrained emerald accent.
+const BG: u32 = 0x0c0f14;
+const CARD: u32 = 0x141922;
+const CARD_LIVE: u32 = 0x1d1519;
+const CARD_REPLAY: u32 = 0x13201e;
+const SURFACE: u32 = 0x1c2330;
+const SURFACE_HOVER: u32 = 0x252e3f;
+const WELL: u32 = 0x0e1218;
+const EDGE: u32 = 0x18ffffff;
+const EDGE_HOVER: u32 = 0x30ffffff;
+const DIVIDER: u32 = 0x1e2532;
+const FG: u32 = 0xf2f5f9;
+const SOFT: u32 = 0x8e99ab;
+const MUTED: u32 = 0x626e82;
+const ACCENT: u32 = 0x34d399;
+const ACCENT_HOVER: u32 = 0x5eead4;
+const ACCENT_SOFT: u32 = 0x142b26;
+const ACCENT_EDGE: u32 = 0x5934d399;
+const DARK: u32 = 0x062119;
+const REC_INK: u32 = 0xf87171;
+const REC_SOFT: u32 = 0x2e181b;
+const REC_EDGE: u32 = 0x66f87171;
+const CLIP_INK: u32 = 0x60a5fa;
+const WARN: u32 = 0xfbbf24;
 
 pub struct Ui {
     pub dc: HDC,
@@ -25,59 +43,150 @@ impl Ui {
     unsafe fn text(&self, x: i32, y: i32, w: i32, h: i32, s: &str, size: i32, bold: bool, c: u32) {
         label(self.dc, self.r(x, y, w, h), s, self.u(size), bold, c, false);
     }
-    unsafe fn card(&self, x: i32, y: i32, w: i32, h: i32, c: u32) {
-        round(self.dc, self.r(x, y, w, h), self.u(23), c, LINE)
+    unsafe fn text_right(
+        &self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        s: &str,
+        size: i32,
+        bold: bool,
+        c: u32,
+    ) {
+        let rc = self.r(x, y, w, h);
+        let name = if bold {
+            "Segoe UI Semibold"
+        } else {
+            "Segoe UI"
+        };
+        let font = CreateFontW(
+            -self.u(size),
+            0,
+            0,
+            0,
+            if bold { 600 } else { 400 },
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            wide(name).as_ptr(),
+        );
+        let old = SelectObject(self.dc, font);
+        SetTextColor(self.dc, bgr(c));
+        SetBkMode(self.dc, TRANSPARENT as _);
+        DrawTextW(
+            self.dc,
+            wide(s).as_ptr(),
+            -1,
+            &mut rc.win(),
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_RIGHT | DT_END_ELLIPSIS,
+        );
+        SelectObject(self.dc, old);
+        DeleteObject(font);
     }
-    unsafe fn btn(&mut self, id: usize, x: i32, y: i32, w: i32, h: i32, s: &str, mode: u8) {
+    unsafe fn card(&self, x: i32, y: i32, w: i32, h: i32, c: u32, edge: u32) {
+        round_argb(
+            self.dc,
+            self.r(x, y, w, h),
+            self.u(14),
+            0xff00_0000 | c,
+            edge,
+        );
+    }
+    unsafe fn pill_btn(
+        &mut self,
+        id: usize,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        s: &str,
+        mode: u8,
+        radius: i32,
+    ) {
         let r = self.r(x, y, w, h);
         self.hits.push((id, r));
         let hover = r.inside(self.mouse);
+        // 0: neutral surface, 1: active emerald tint, 2: primary emerald solid,
+        // 3: subtle well/value, 4: active recording red tint, 5: ghost button
         let (bg, edge, fg) = match mode {
-            1 => (if hover { 0x28635c } else { 0x1c4948 }, 0x408d80, MINT),
-            2 => (if hover { 0x9cffe0 } else { MINT }, MINT, DARK),
+            1 => (
+                0xff00_0000 | if hover { 0x1b3b33 } else { ACCENT_SOFT },
+                ACCENT_EDGE,
+                ACCENT,
+            ),
+            2 => (
+                0xff00_0000 | if hover { ACCENT_HOVER } else { ACCENT },
+                0,
+                DARK,
+            ),
             3 => (
-                if hover { 0x314953 } else { PANEL },
-                if hover { MINT } else { PANEL },
+                0xff00_0000 | if hover { SURFACE_HOVER } else { WELL },
+                if hover { ACCENT_EDGE } else { EDGE },
                 FG,
             ),
+            4 => (
+                0xff00_0000 | if hover { 0x3f1e23 } else { REC_SOFT },
+                REC_EDGE,
+                REC_INK,
+            ),
+            5 => (
+                if hover {
+                    0xff00_0000 | SURFACE
+                } else {
+                    0x0000_0000
+                },
+                if hover { EDGE_HOVER } else { EDGE },
+                if hover { FG } else { SOFT },
+            ),
             _ => (
-                if hover { 0x37545e } else { 0x253d47 },
-                if hover { 0x638791 } else { 0x3b5660 },
+                0xff00_0000 | if hover { SURFACE_HOVER } else { SURFACE },
+                if hover { EDGE_HOVER } else { EDGE },
                 FG,
             ),
         };
-        round(self.dc, r, self.u(16), bg, edge);
+        round_argb(self.dc, r, self.u(radius), bg, edge);
         label(
             self.dc,
             r,
             s,
-            self.u(if h > 39 { 16 } else { 14 }),
+            self.u(if h > 40 { 14 } else { 13 }),
             true,
             fg,
             true,
         );
+    }
+    unsafe fn btn(&mut self, id: usize, x: i32, y: i32, w: i32, h: i32, s: &str, mode: u8) {
+        self.pill_btn(id, x, y, w, h, s, mode, 9);
     }
     unsafe fn settings(&mut self, a: &App) {
         let dc = self.dc;
         let s = |i| a.cfg.s(i);
         let v = &a.studio;
         let t = |i| v.s(i);
+
+        // Deep obsidian canvas with a very subtle top ambient glow.
         fill(dc, R(0, 0, self.w, self.h), BG);
         let corners = [
             TRIVERTEX {
                 x: 0,
                 y: 0,
-                Red: 0x2100,
-                Green: 0x4200,
-                Blue: 0x4800,
+                Red: 0x1500,
+                Green: 0x1c00,
+                Blue: 0x2600,
                 Alpha: 0,
             },
             TRIVERTEX {
                 x: self.w,
-                y: self.u(140),
-                Red: 0x1000,
-                Green: 0x1a00,
-                Blue: 0x2100,
+                y: self.u(150),
+                Red: 0x0c00,
+                Green: 0x0f00,
+                Blue: 0x1400,
                 Alpha: 0,
             },
         ];
@@ -93,104 +202,160 @@ impl Ui {
             1,
             GRADIENT_FILL_RECT_V,
         );
+
+        // Subtle futuristic top hairline accent.
+        round_argb(
+            dc,
+            R(0, 0, self.w, self.u(2).max(1)),
+            0,
+            if v.rec {
+                0xcc00_0000 | REC_INK
+            } else if v.replay {
+                0xaa00_0000 | ACCENT
+            } else {
+                0x4434_d399
+            },
+            0,
+        );
+
+        // Header
         let icon = LoadImageW(
             GetModuleHandleW(null()),
             1usize as _,
             IMAGE_ICON,
-            self.u(48),
-            self.u(48),
+            self.u(42),
+            self.u(42),
             LR_SHARED,
         );
         DrawIconEx(
             dc,
             self.u(28),
-            self.u(25),
+            self.u(26),
             if icon.is_null() { app_icon() } else { icon },
-            self.u(48),
-            self.u(48),
+            self.u(42),
+            self.u(42),
             0,
             null_mut(),
             DI_NORMAL,
         );
-        self.text(91, 19, 200, 35, "Suite Print", 26, true, FG);
-        self.text(
-            92,
-            53,
-            270,
-            21,
-            &format!("{}   /   2.1.2", t(6)),
-            14,
-            false,
-            SOFT,
-        );
-        let live = if v.rec {
-            0xff797f
+        self.text(84, 21, 185, 30, "Suite Print", 22, true, FG);
+        round_argb(dc, self.r(235, 29, 52, 18), self.u(9), 0x18_ffffff, EDGE);
+        label(dc, self.r(235, 29, 52, 18), "2.1.2", self.u(10), true, SOFT, true);
+        self.text(85, 51, 215, 20, t(6), 12, false, MUTED);
+
+        // Live status capsule
+        let (live_ink, live_bg, live_edge) = if v.rec {
+            (REC_INK, 0xff00_0000 | REC_SOFT, REC_EDGE)
         } else if v.replay {
-            MINT
+            (ACCENT, 0xff00_0000 | ACCENT_SOFT, ACCENT_EDGE)
         } else {
-            SOFT
+            (SOFT, 0xff00_0000 | CARD, EDGE)
         };
-        round(dc, self.r(320, 44, 10, 10), self.u(10), live, live);
-        self.text(339, 30, 312, 38, &v.state(), 15, true, live);
-        self.btn(49, 666, 30, 145, 39, s(49), 0);
-        self.btn(FOLDER, 823, 30, 145, 39, t(5), 0);
-        // Dedicated shortcuts stay visible even when the settings below are locked.
+        round_argb(dc, self.r(314, 31, 326, 34), self.u(17), live_bg, live_edge);
+        round_argb(dc, self.r(330, 44, 8, 8), self.u(4), 0xff00_0000 | live_ink, 0);
+        self.text(348, 31, 280, 34, &v.state(), 13, true, live_ink);
+
+        self.pill_btn(49, 682, 31, 136, 34, s(49), 5, 10);
+        self.pill_btn(FOLDER, 830, 31, 136, 34, t(5), 5, 10);
+
+        // Top action cards: Recording, Replay, Clip
         for (i, x) in [26, 345, 664].into_iter().enumerate() {
             let id = [REC, REPLAY, CLIP][i];
             let active = (i == 0 && v.rec) || (i == 1 && v.replay);
-            let accent = [0xff858a, MINT, 0x97c8ff][i];
-            self.card(x, 101, 304, 146, if active { 0x203d42 } else { PANEL });
-            round(dc, self.r(x + 19, 118, 44, 44), self.u(16), 0x112630, LINE);
+            let accent = [REC_INK, ACCENT, CLIP_INK][i];
+            let (card_bg, card_edge) = if i == 0 && active {
+                (CARD_LIVE, REC_EDGE)
+            } else if i == 1 && active {
+                (CARD_REPLAY, ACCENT_EDGE)
+            } else {
+                (CARD, EDGE)
+            };
+            self.card(x, 96, 304, 152, card_bg, card_edge);
+
+            // Clean active indicator bar at top of card
+            if active {
+                round_argb(
+                    dc,
+                    self.r(x + 22, 96, 260, 2),
+                    self.u(1),
+                    0xff00_0000 | accent,
+                    0,
+                );
+            }
+
+            // Borderless tinted icon badge
+            round_argb(
+                dc,
+                self.r(x + 18, 114, 42, 42),
+                self.u(11),
+                0x1a00_0000 | accent,
+                0,
+            );
             let stroke = |pts: &[P]| {
                 let pts: Vec<_> = pts
                     .iter()
-                    .map(|p| (self.u(x + 41 + p.0), self.u(140 + p.1)))
+                    .map(|p| (self.u(x + 39 + p.0), self.u(135 + p.1)))
                     .collect();
-                path(dc, &pts, accent, self.u(2), 0);
+                path(dc, &pts, accent, self.u(2).max(1), 0);
             };
             match i {
-                0 => round(
-                    dc,
-                    self.r(x + 32, 131, 18, 18),
-                    if active { 5 } else { self.u(18) },
-                    accent,
-                    accent,
-                ),
+                0 => {
+                    if active {
+                        round_argb(
+                            dc,
+                            self.r(x + 31, 127, 16, 16),
+                            self.u(4),
+                            0xff00_0000 | accent,
+                            0,
+                        );
+                    } else {
+                        round_argb(
+                            dc,
+                            self.r(x + 30, 126, 18, 18),
+                            self.u(9),
+                            0xff00_0000 | accent,
+                            0,
+                        );
+                    }
+                }
                 1 => {
                     let circle: Vec<_> = (0..27)
                         .map(|k| {
                             let theta = 3.65 + k as f64 * 0.197;
-                            ((theta.cos() * 10.) as i32, (theta.sin() * 10.) as i32)
+                            ((theta.cos() * 9.) as i32, (theta.sin() * 9.) as i32)
                         })
                         .collect();
                     stroke(&circle);
-                    stroke(&[(-10, -11), (-9, -4), (-2, -5)]);
-                    stroke(&[(0, -5), (0, 0), (4, 3)]);
+                    stroke(&[(-9, -10), (-8, -4), (-2, -5)]);
+                    stroke(&[(0, -4), (0, 0), (4, 3)]);
                 }
                 _ => {
-                    stroke(&[(-9, -10), (10, -10), (10, 10), (-9, 10), (-9, -10)]);
+                    stroke(&[(-8, -9), (9, -9), (9, 9), (-8, 9), (-8, -9)]);
                     stroke(&[(-2, -4), (4, 0), (-2, 4), (-2, -4)]);
                 }
             }
-            self.text(x + 77, 113, 217, 29, names(i, v.lang), 18, true, FG);
+
+            self.text(x + 74, 110, 212, 26, names(i, v.lang), 16, true, FG);
+
+            // Clickable shortcut pill (keeps bounds covering test coordinates)
             let area = self.r(x + 73, 143, 214, 30);
             self.hits.push((EDIT_KEY + i, area));
             let hover = area.inside(self.mouse);
             let ink = if !v.hot.active(i) {
-                0xffbc83
+                WARN
             } else if hover {
                 FG
             } else {
-                MINT
+                SOFT
             };
-            round(
+            round_argb(
                 dc,
                 area,
-                self.u(13),
-                if hover { 0x285551 } else { 0x12282f },
-                if hover { MINT } else { LINE },
+                self.u(8),
+                0xff00_0000 | if hover { SURFACE_HOVER } else { WELL },
+                if hover { EDGE_HOVER } else { EDGE },
             );
-            self.text(x + 83, 143, 173, 30, &v.shortcut(i), 14, true, ink);
+            self.text(x + 84, 143, 172, 30, &v.shortcut(i), 12, true, ink);
             let pencil = |pts: &[P]| {
                 let pixels: Vec<_> = pts
                     .iter()
@@ -200,56 +365,79 @@ impl Ui {
             };
             pencil(&[(1, 13), (2, 9), (10, 1), (13, 4), (5, 12), (1, 13)]);
             pencil(&[(8, 3), (11, 6)]);
+
             let action = if i == 2 {
                 format!("{}   ·   {} s", v.title(id), v.cfg.seconds)
             } else {
                 v.title(id).into()
             };
-            self.btn(
-                id,
-                x + 17,
-                184,
-                270,
-                43,
-                &action,
-                if active {
-                    1
-                } else if i == 0 {
-                    2
-                } else {
-                    0
-                },
-            );
+            let btn_mode = if i == 0 && active {
+                4
+            } else if i == 1 && active {
+                1
+            } else if i == 0 {
+                2
+            } else {
+                0
+            };
+            self.pill_btn(id, x + 17, 188, 270, 42, &action, btn_mode, 10);
         }
-        self.card(26, 265, 463, 314, PANEL);
-        self.card(505, 265, 463, 314, PANEL);
-        self.text(47, 280, 401, 32, t(7), 19, true, FG);
-        self.text(351, 282, 122, 30, "H.264  /  NVENC", 13, true, MINT);
-        self.text(47, 315, 418, 24, t(24), 14, false, SOFT);
+
+        // Bottom two configuration cards
+        self.card(26, 266, 463, 314, CARD, EDGE);
+        self.card(505, 266, 463, 314, CARD, EDGE);
+
+        // --- Left Card: Video & Replay ---
+        self.text(47, 282, 240, 28, t(7), 16, true, FG);
+        self.pill_btn(
+            CODEC,
+            306,
+            283,
+            88,
+            26,
+            if v.cfg.hevc { "HEVC" } else { "H.264" },
+            if v.cfg.hevc { 1 } else { 3 },
+            13,
+        );
+        self.pill_btn(
+            RC,
+            400,
+            283,
+            66,
+            26,
+            if v.cfg.vbr { "VBR" } else { "CBR" },
+            if v.cfg.vbr { 1 } else { 3 },
+            13,
+        );
+        self.text(47, 314, 418, 22, t(24), 12, false, MUTED);
+
+        // Resolution, FPS, Bitrate row
         self.btn(
             SIZE,
             47,
-            347,
-            130,
-            36,
-            if v.cfg.hd { "720p  ↔" } else { "1080p  ↔" },
+            345,
+            136,
+            38,
+            &format!("{}  ▾", v.cfg.res_label()),
             0,
         );
-        self.btn(FPS, 185, 347, 128, 36, &format!("{} FPS  ↔", v.cfg.fps), 0);
+        self.btn(FPS, 191, 345, 128, 38, &format!("{} FPS", v.cfg.fps), 0);
         self.btn(
             RATE,
-            321,
-            347,
-            144,
-            36,
-            &format!("{} Mb/s  ↔", v.cfg.rate),
+            327,
+            345,
+            139,
+            38,
+            &format!("{} Mb/s  ▾", v.cfg.rate),
             0,
         );
-        self.text(47, 398, 409, 24, t(8), 15, true, FG);
+
+        // Audio source
+        self.text(47, 399, 409, 22, t(8), 13, true, FG);
         self.btn(
             AUDIO,
             47,
-            428,
+            427,
             183,
             36,
             t(if v.cfg.game { 10 } else { 9 }),
@@ -263,73 +451,95 @@ impl Ui {
         } else {
             t(25)
         };
-        self.btn(GAME, 238, 428, 227, 36, &format!("{who}   ▾"), 0);
+        self.btn(GAME, 238, 427, 228, 36, &format!("{who}  ▾"), 0);
         self.text(
             47,
-            469,
+            468,
             417,
-            22,
+            20,
             t(if v.cfg.game { 29 } else { 28 }),
-            13,
+            12,
+            false,
+            MUTED,
+        );
+
+        fill(dc, self.r(47, 498, 419, 1), DIVIDER);
+
+        // Replay duration & estimate
+        let (ram_mb, disk_mb) = v.cfg.estimate_mb();
+        self.text(47, 509, 180, 36, t(12), 13, true, FG);
+        self.btn(LESS, 265, 510, 38, 34, "−", 0);
+        self.btn(
+            LENGTH,
+            310,
+            510,
+            111,
+            34,
+            &format!("{} s  ▾", v.cfg.seconds),
+            3,
+        );
+        self.btn(MORE, 428, 510, 38, 34, "+", 0);
+
+        // Sleek rounded replay buffer progress bar
+        let fraction = (v.buffered as f64 / v.cfg.seconds as f64).clamp(0.0, 1.0);
+        round_argb(dc, self.r(47, 551, 214, 6), self.u(3), 0xff00_0000 | SURFACE, 0);
+        if fraction > 0.0 {
+            let pw = ((214.0 * fraction).round() as i32).max(6);
+            round_argb(dc, self.r(47, 551, pw, 6), self.u(3), 0xff00_0000 | ACCENT, 0);
+            if v.replay && v.buffered >= v.cfg.seconds {
+                let offset = ((v.elapsed % v.cfg.seconds) * 202 / v.cfg.seconds) as i32;
+                round_argb(dc, self.r(47 + offset, 549, 12, 10), self.u(5), 0xff00_0000 | FG, 0);
+            }
+        }
+        self.text_right(
+            268,
+            544,
+            198,
+            20,
+            &format!("~{ram_mb} MB RAM  ·  ~{disk_mb} MB/min"),
+            11,
             false,
             SOFT,
         );
-        fill(dc, self.r(47, 501, 418, 1), LINE);
-        self.text(47, 511, 197, 39, t(12), 15, true, FG);
-        self.btn(LESS, 264, 513, 38, 35, "−", 0);
-        self.btn(
-            LENGTH,
-            309,
-            513,
-            111,
-            35,
-            &format!("{} s  ▾", v.cfg.seconds),
-            1,
-        );
-        self.btn(MORE, 427, 513, 38, 35, "+", 0);
-        let fraction = v.buffered as f64 / v.cfg.seconds as f64;
-        fill(dc, self.r(47, 562, 418, 4), LINE);
-        if fraction > 0. {
-            fill(dc, self.r(47, 562, (418. * fraction) as i32, 4), MINT);
-            if v.replay && v.buffered >= v.cfg.seconds {
-                let offset = ((v.elapsed % v.cfg.seconds) * 402 / v.cfg.seconds) as i32;
-                fill(dc, self.r(47 + offset, 560, 16, 8), FG);
-            }
-        }
-        self.text(526, 280, 410, 32, t(26), 19, true, FG);
-        self.text(526, 315, 420, 24, s(1), 14, false, SOFT);
+
+        // --- Right Card: Screen Capture ---
+        self.text(526, 282, 410, 28, t(26), 16, true, FG);
+        self.text(526, 314, 420, 22, s(1), 12, false, MUTED);
         for (i, (name, flag)) in [("Ctrl", 2), ("Alt", 1), ("Shift", 4)].iter().enumerate() {
             self.btn(
                 *flag as usize,
                 526 + i as i32 * 60,
-                347,
+                345,
                 54,
-                36,
+                38,
                 name,
                 (a.mods & flag != 0) as u8,
             );
         }
-        self.btn(8, 706, 347, 95, 36, &format!("{}   ▾", key_name(a.key)), 0);
-        self.btn(9, 807, 347, 140, 36, s(3), 1);
+        self.btn(8, 706, 345, 95, 38, &format!("{}  ▾", key_name(a.key)), 0);
+        self.btn(9, 807, 345, 140, 38, s(3), 1);
         self.text(
             526,
-            387,
+            389,
             420,
-            28,
+            24,
             &a.status,
-            14,
+            12,
             false,
-            if a.error { 0xffbd8c } else { MINT },
+            if a.error { WARN } else { ACCENT },
         );
-        self.text(526, 427, 228, 36, s(60), 15, true, FG);
+
+        fill(dc, self.r(526, 418, 421, 1), DIVIDER);
+
+        self.text(526, 429, 228, 36, s(60), 13, true, FG);
         self.btn(
             10,
             798,
-            427,
+            429,
             149,
             36,
             &format!(
-                "{}   ▾",
+                "{}  ▾",
                 if a.cfg.delay == 0 {
                     s(61).to_string()
                 } else {
@@ -338,27 +548,30 @@ impl Ui {
             ),
             0,
         );
-        self.text(526, 468, 367, 38, s(48), 14, false, SOFT);
-        let toggle = self.r(520, 465, 430, 40);
+
+        self.text(526, 471, 366, 34, s(48), 12, false, SOFT);
+        let toggle = self.r(520, 469, 430, 38);
         self.hits.push((11, toggle));
         let on = a.cfg.quick;
-        let c = if on {
-            MINT
+        let track = if on {
+            ACCENT
         } else if toggle.inside(self.mouse) {
-            0x54727c
+            0x364154
         } else {
-            0x3a535f
+            0x262f3e
         };
-        round(dc, self.r(902, 476, 45, 23), self.u(23), c, c);
+        round_argb(dc, self.r(902, 477, 44, 22), self.u(11), 0xff00_0000 | track, 0);
         let knob = if on { DARK } else { FG };
-        round(
+        round_argb(
             dc,
-            self.r(if on { 926 } else { 905 }, 479, 17, 17),
-            self.u(17),
-            knob,
-            knob,
+            self.r(if on { 927 } else { 905 }, 480, 16, 16),
+            self.u(8),
+            0xff00_0000 | knob,
+            0,
         );
-        self.btn(13, 526, 517, 421, 43, s(4), 2);
+        self.pill_btn(13, 526, 517, 421, 44, s(4), 2, 10);
+
+        // Footer bar
         let note = if v.note.is_empty() {
             if v.replay {
                 t(24)
@@ -369,20 +582,22 @@ impl Ui {
             &v.note
         };
         self.text(
-            29,
-            595,
-            693,
-            43,
+            28,
+            596,
+            690,
+            38,
             note,
-            15,
+            12,
             false,
-            if v.bad { 0xffb598 } else { SOFT },
+            if v.bad { REC_INK } else { SOFT },
         );
-        self.btn(12, 727, 596, 240, 41, s(5), 0);
+        self.pill_btn(12, 728, 597, 238, 36, s(5), 5, 10);
+
+        // Shortcut editor modal
         if let Some(d) = &v.hot.draft {
             self.hits.clear();
             if let Some(shade) = Surface::new(1, 1) {
-                fill(shade.dc, R(0, 0, 1, 1), 0x050d14);
+                fill(shade.dc, R(0, 0, 1, 1), 0x05070b);
                 AlphaBlend(
                     dc,
                     0,
@@ -397,24 +612,24 @@ impl Ui {
                     BLENDFUNCTION {
                         BlendOp: 0,
                         BlendFlags: 0,
-                        SourceConstantAlpha: 185,
+                        SourceConstantAlpha: 195,
                         AlphaFormat: 0,
                     },
                 );
             }
             let b = d.binding;
-            self.card(224, 176, 546, 308, PANEL);
-            self.text(
-                251,
-                198,
-                488,
-                35,
-                &format!("{}   ·   {}", s(6), names(d.index, v.lang)),
-                21,
-                true,
-                FG,
-            );
-            self.text(251, 240, 492, 24, names(3, v.lang), 15, false, SOFT);
+            self.card(224, 176, 546, 308, CARD, EDGE_HOVER);
+        self.text(
+            251,
+            198,
+            488,
+            34,
+            &format!("{}   ·   {}", s(6), names(d.index, v.lang)),
+            18,
+            true,
+            FG,
+        );
+            self.text(251, 238, 492, 22, names(3, v.lang), 13, false, SOFT);
             for (i, (id, name, flag)) in [
                 (KEY_CTRL, "Ctrl", MOD_CONTROL),
                 (KEY_ALT, "Alt", MOD_ALT),
@@ -426,7 +641,7 @@ impl Ui {
                 self.btn(
                     *id,
                     251 + 103 * i as i32,
-                    285,
+                    282,
                     94,
                     44,
                     name,
@@ -436,21 +651,36 @@ impl Ui {
             self.btn(
                 KEY_MENU,
                 560,
-                285,
+                282,
                 183,
                 44,
-                &format!("{}     ▾", key_name(b.key)),
+                &format!("{}   ▾", key_name(b.key)),
                 0,
             );
             if d.error.is_empty() {
-                self.text(251, 343, 492, 33, &b.text(), 17, true, MINT);
+                round_argb(
+                    dc,
+                    self.r(251, 340, 492, 36),
+                    self.u(9),
+                    0xff00_0000 | WELL,
+                    EDGE,
+                );
+                label(
+                    dc,
+                    self.r(251, 340, 492, 36),
+                    &b.text(),
+                    self.u(15),
+                    true,
+                    ACCENT,
+                    true,
+                );
             } else {
-                self.text(251, 343, 492, 33, &d.error, 15, true, 0xffbc83);
+                self.text(251, 343, 492, 33, &d.error, 13, true, WARN);
             }
-            fill(dc, self.r(251, 390, 492, 1), LINE);
+            fill(dc, self.r(251, 392, 492, 1), DIVIDER);
             self.btn(KEY_DEFAULT, 251, 412, 143, 45, names(4, v.lang), 0);
-            self.btn(KEY_CANCEL, 416, 412, 133, 45, s(39), 0);
-            self.btn(KEY_SAVE, 559, 412, 184, 45, s(3), 2);
+            self.btn(KEY_CANCEL, 416, 412, 133, 45, s(39), 5);
+            self.pill_btn(KEY_SAVE, 559, 412, 184, 45, s(3), 2, 10);
         }
     }
     unsafe fn selection(&self, a: &App) {
@@ -464,7 +694,7 @@ impl Ui {
             ExcludeClipRect(dc, r.0, r.1, r.0 + r.2, r.1 + r.3);
         }
         if let Some(shade) = Surface::new(1, 1) {
-            fill(shade.dc, R(0, 0, 1, 1), 0x031017);
+            fill(shade.dc, R(0, 0, 1, 1), 0x05070b);
             AlphaBlend(
                 dc,
                 0,
@@ -479,35 +709,42 @@ impl Ui {
                 BLENDFUNCTION {
                     BlendOp: 0,
                     BlendFlags: 0,
-                    SourceConstantAlpha: 138,
+                    SourceConstantAlpha: 145,
                     AlphaFormat: 0,
                 },
             );
         }
         RestoreDC(dc, saved);
         if r.2 > 0 && r.3 > 0 {
-            border(dc, r, MINT);
+            border(dc, r, ACCENT);
             let crop = r.source(view, shot.w, shot.h);
-            let tag = R(r.0.min(self.w - 148), (r.1 - 37).max(4), 144, 30);
-            round(dc, tag, 11, MINT, MINT);
+            let tw = self.u(136);
+            let th = self.u(28);
+            let tag = R(
+                r.0.min(self.w - tw - self.u(6)).max(self.u(4)),
+                (r.1 - th - self.u(8)).max(self.u(6)),
+                tw,
+                th,
+            );
+            round_argb(dc, tag, self.u(14), 0xea0c_0f14, ACCENT_EDGE);
             label(
                 dc,
                 tag,
                 &format!("{} × {} px", crop.2, crop.3),
-                15,
+                self.u(13),
                 true,
-                DARK,
+                ACCENT,
                 true,
             );
         } else {
-            let ww = self.u(580).min(self.w - 16);
-            let hint = R((self.w - ww) / 2, self.u(26), ww, self.u(44));
-            round(dc, hint, 18, BG, LINE);
+            let ww = self.u(560).min(self.w - 16);
+            let hint = R((self.w - ww) / 2, self.u(24), ww, self.u(42));
+            round_argb(dc, hint, self.u(21), 0xe614_1922, EDGE_HOVER);
             label(
                 dc,
                 hint,
                 &format!("{}    ·    {}", a.cfg.s(15), a.cfg.s(59)),
-                self.u(15),
+                self.u(13),
                 true,
                 FG,
                 true,
@@ -519,13 +756,16 @@ impl Ui {
         let s = |i| a.cfg.s(i);
         let w = (self.w as f64 / self.scale) as i32;
         let h = (self.h as f64 / self.scale) as i32;
-        fill(dc, R(0, 0, self.w, self.h), 0x0c141a);
-        fill(dc, self.r(0, 0, w + 2, 118), BG);
+
+        fill(dc, R(0, 0, self.w, self.h), 0x090b0f);
+        fill(dc, self.r(0, 0, w + 2, 118), CARD);
+        fill(dc, self.r(0, 117, w + 2, 1), DIVIDER);
+
         let tools = [
             (20, 19, Tool::Pen, 100),
-            (21, 50, Tool::Arrow, 72),
-            (22, 51, Tool::Box, 103),
-            (23, 52, Tool::Mask, 87),
+            (21, 50, Tool::Arrow, 74),
+            (22, 51, Tool::Box, 102),
+            (23, 52, Tool::Mask, 86),
             (24, 20, Tool::Text, 76),
             (25, 21, Tool::Image, 128),
         ];
@@ -535,35 +775,51 @@ impl Ui {
             x += bw + 6;
         }
         self.btn(26, w - 256, 13, 108, 38, s(53), 0);
-        self.btn(27, w - 139, 13, 123, 38, s(23), 2);
-        self.btn(28, 16, 65, 95, 36, s(55), 0);
-        self.btn(29, 117, 65, 90, 36, s(56), 0);
-        self.btn(30, 221, 65, 91, 36, &format!("    {}", s(22)), 0);
-        round(dc, self.r(232, 76, 15, 15), self.u(15), d.ink, FG);
+        self.pill_btn(27, w - 139, 13, 123, 38, s(23), 2, 9);
+
+        fill(dc, self.r(16, 57, w - 32, 1), DIVIDER);
+
+        self.btn(28, 16, 67, 94, 36, s(55), 5);
+        self.btn(29, 116, 67, 90, 36, s(56), 5);
+        self.btn(30, 220, 67, 92, 36, &format!("    {}", s(22)), 0);
+        round_argb(
+            dc,
+            self.r(231, 78, 14, 14),
+            self.u(7),
+            0xff00_0000 | d.ink,
+            0x66ff_ffff,
+        );
         if d.tool == Tool::Pen {
-            self.btn(31, 323, 65, 140, 36, &format!("{}  ▾", s(24 + d.style)), 0);
+            self.btn(31, 322, 67, 138, 36, &format!("{}  ▾", s(24 + d.style)), 0);
         }
         if matches!(d.tool, Tool::Pen | Tool::Arrow | Tool::Box) {
-            self.btn(32, 471, 65, 34, 36, "−", 0);
-            self.btn(33, 509, 65, 76, 36, &format!("{} px", d.width), 3);
-            self.btn(34, 589, 65, 34, 36, "+", 0);
+            self.btn(32, 468, 67, 34, 36, "−", 0);
+            self.btn(33, 506, 67, 76, 36, &format!("{} px", d.width), 3);
+            self.btn(34, 586, 67, 34, 36, "+", 0);
         } else if d.tool == Tool::Text {
-            self.btn(35, 324, 65, 198, 36, s(40), 0);
+            self.btn(35, 322, 67, 198, 36, s(40), 0);
         }
         if w >= 1040 && d.tool != Tool::Image && d.tool != Tool::Mask {
             for (i, c) in SWATCHES.iter().enumerate() {
-                let x = 643 + (i as i32) * 31;
-                let r = self.r(x, 73, 20, 20);
-                self.hits.push((70 + i, self.r(x - 4, 69, 28, 28)));
+                let sx = 640 + (i as i32) * 30;
+                let r = self.r(sx, 75, 20, 20);
+                self.hits.push((70 + i, self.r(sx - 4, 71, 28, 28)));
                 if r.inside(self.mouse) || d.ink == *c {
-                    round(dc, self.r(x - 3, 70, 26, 26), self.u(26), BG, MINT);
+                    round_argb(
+                        dc,
+                        self.r(sx - 3, 72, 26, 26),
+                        self.u(13),
+                        0,
+                        0xff00_0000 | ACCENT,
+                    );
                 }
-                round(dc, r, self.u(20), *c, *c);
+                round_argb(dc, r, self.u(10), 0xff00_0000 | *c, 0x33ff_ffff);
             }
         }
-        self.btn(36, w - 210, 65, 36, 36, "−", 0);
-        self.btn(37, w - 168, 65, 110, 36, s(57), 0);
-        self.btn(38, w - 52, 65, 36, 36, "+", 0);
+        self.btn(36, w - 210, 67, 36, 36, "−", 0);
+        self.btn(37, w - 168, 67, 110, 36, s(57), 5);
+        self.btn(38, w - 52, 67, 36, 36, "+", 0);
+
         let area = a.area();
         let v = d.view(area);
         let saved = SaveDC(dc);
@@ -577,11 +833,19 @@ impl Ui {
                 b.2 * v.2 / d.base.w,
                 b.3 * v.3 / d.base.h,
             );
-            border(dc, r, MINT);
-            fill(dc, R(r.0 + r.2 - 5, r.1 + r.3 - 5, 11, 11), MINT);
+            border(dc, r, ACCENT);
+            round_argb(
+                dc,
+                R(r.0 + r.2 - 6, r.1 + r.3 - 6, 12, 12),
+                6,
+                0xff00_0000 | ACCENT,
+                0xff0c_0f14,
+            );
         }
         RestoreDC(dc, saved);
-        fill(dc, self.r(0, h - 37, w + 1, 40), PANEL);
+
+        fill(dc, self.r(0, h - 37, w + 1, 40), CARD);
+        fill(dc, self.r(0, h - 37, w + 1, 1), DIVIDER);
         let hint = if !a.notice.is_empty() {
             &a.notice
         } else {
@@ -592,38 +856,39 @@ impl Ui {
                 _ => s(64),
             }
         };
-        self.text(15, h - 37, w - 270, 37, hint, 14, false, SOFT);
-        self.text(
-            w - 236,
+        self.text(16, h - 37, w - 270, 37, hint, 12, false, SOFT);
+        self.text_right(
+            w - 246,
             h - 37,
             230,
             37,
             &format!(
-                "{} × {} px     ·     {}%",
+                "{} × {} px   ·   {}%",
                 d.base.w,
                 d.base.h,
                 (v.2 as f64 * 100. / d.base.w as f64).round()
             ),
-            14,
+            12,
             true,
-            MINT,
+            ACCENT,
         );
+
         if !a.input.is_null() {
             let (x, y) = (w / 2 - 241, h / 2 - 132);
-            self.card(x, y, 482, 264, PANEL);
+            self.card(x, y, 482, 264, CARD, EDGE_HOVER);
             self.text(
                 x + 20,
-                y + 9,
+                y + 10,
                 420,
-                38,
+                36,
                 s(if d.selected.is_some() { 37 } else { 36 }),
-                18,
+                16,
                 true,
                 FG,
             );
             self.btn(35, x + 18, y + 206, 182, 39, s(40), 0);
-            self.btn(39, x + 215, y + 206, 114, 39, s(39), 0);
-            self.btn(40, x + 338, y + 206, 126, 39, s(38), 2);
+            self.btn(39, x + 215, y + 206, 114, 39, s(39), 5);
+            self.pill_btn(40, x + 338, y + 206, 126, 39, s(38), 2, 9);
         }
     }
 }

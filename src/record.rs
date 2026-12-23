@@ -19,6 +19,9 @@ type Res<T> = Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+pub const RESOLUTIONS: [u32; 4] = [720, 1080, 1440, 2160];
+pub const BITRATES: [u32; 5] = [6, 12, 18, 24, 40];
+const MAX_RING_BYTES: usize = 512 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Config {
     pub ff: PathBuf,
@@ -28,11 +31,36 @@ pub struct Config {
     pub rate: u32,
     pub game: bool,
     pub pid: Option<u32>,
-    pub hd: bool,
+    pub res: u32,
+    pub hevc: bool,
+    pub vbr: bool,
     #[cfg(test)]
     pub pattern: bool,
 }
 impl Config {
+    pub fn parse_prefs(text: &str) -> (u32, u32, u32, bool, u32, bool, bool) {
+        let mut fields = text
+            .split_whitespace()
+            .map(|x| x.parse::<u32>().unwrap_or(0));
+        let seconds = fields
+            .next()
+            .filter(|n| (5..=120).contains(n))
+            .unwrap_or(30);
+        let fps = fields.next().filter(|n| [30, 60].contains(n)).unwrap_or(60);
+        let rate = fields
+            .next()
+            .filter(|n| BITRATES.contains(n))
+            .unwrap_or(12);
+        let game = fields.next() == Some(1);
+        let res = match fields.next() {
+            Some(1) => 720,
+            Some(n) if RESOLUTIONS.contains(&n) => n,
+            _ => 1080,
+        };
+        let hevc = fields.next() == Some(1);
+        let vbr = fields.next() != Some(0);
+        (seconds, fps, rate, game, res, hevc, vbr)
+    }
     pub fn load(p: &Prefs) -> Self {
         let path = std::env::current_exe().unwrap();
         let video_dir = if path.with_file_name("SuitePrint.language").exists() {
@@ -55,40 +83,65 @@ impl Config {
             path.with_file_name("Videos")
         };
         let text = fs::read_to_string(p.dir.join("video.txt")).unwrap_or_default();
-        let mut fields = text
-            .split_whitespace()
-            .map(|x| x.parse::<u32>().unwrap_or(0));
+        let (seconds, fps, rate, game, res, hevc, vbr) = Self::parse_prefs(&text);
         Self {
             ff: path.with_file_name("Media").join("ffmpeg.exe"),
             folder: video_dir,
-            seconds: fields
-                .next()
-                .filter(|n| (5..=120).contains(n))
-                .unwrap_or(30),
-            fps: fields.next().filter(|n| [30, 60].contains(n)).unwrap_or(60),
-            rate: fields
-                .next()
-                .filter(|n| [6, 12, 18, 24].contains(n))
-                .unwrap_or(12),
-            game: fields.next() == Some(1),
+            seconds,
+            fps,
+            rate,
+            game,
             pid: None,
-            hd: fields.next() == Some(1),
+            res,
+            hevc,
+            vbr,
             #[cfg(test)]
             pattern: false,
         }
     }
+    pub fn dimensions(&self) -> (i32, i32) {
+        match self.res {
+            720 => (1280, 720),
+            1440 => (2560, 1440),
+            2160 => (3840, 2160),
+            _ => (1920, 1080),
+        }
+    }
+    pub fn res_label(&self) -> &'static str {
+        match self.res {
+            720 => "720p",
+            1440 => "2K",
+            2160 => "4K",
+            _ => "1080p",
+        }
+    }
+    pub fn estimate_mb(&self) -> (u32, u32) {
+        let total_mbps = self.rate as f64 + 0.16;
+        let disk_per_min = (total_mbps * 60.0 / 8.0).round().max(1.0) as u32;
+        let ram = ((total_mbps * self.seconds as f64 / 8.0) * 1.15)
+            .ceil()
+            .max(1.0) as u32;
+        (ram.min((MAX_RING_BYTES / (1024 * 1024)) as u32), disk_per_min)
+    }
     pub fn prefs(&self) -> String {
         format!(
-            "{} {} {} {} {}",
-            self.seconds, self.fps, self.rate, self.game as u8, self.hd as u8
+            "{} {} {} {} {} {} {}",
+            self.seconds,
+            self.fps,
+            self.rate,
+            self.game as u8,
+            self.res,
+            self.hevc as u8,
+            self.vbr as u8
         )
     }
     fn encoder(&self, screen: (i32, i32), offset: f64) -> Command {
-        let (w, h) = if self.hd { (1280, 720) } else { (1920, 1080) };
+        let (w, h) = self.dimensions();
         let fps = self.fps;
         let mut source = format!("ddagrab=output_idx=0:framerate={fps}:draw_mouse=1:dup_frames=1");
-        // At native resolution Direct3D textures go straight into NVENC.
-        // Only download and rescale for an actual size/aspect change.
+        // At native resolution Direct3D textures go straight into NVENC (zero-copy).
+        // When scaling to 720p/2K/4K, fall back to fast_bilinear because ffmpeg's
+        // scale_d3d11 rejects ddagrab texture pools on current Windows builds.
         if screen != (w, h) {
             source +=
                 &format!(",hwdownload,format=bgra,scale={w}:{h}:flags=fast_bilinear,format=nv12");
@@ -98,6 +151,15 @@ impl Config {
             source = format!("testsrc2=s=640x480:r={fps},drawtext=fontfile='C\\:/Windows/Fonts/arial.ttf':text='%{{pts}}':fontsize=45:fontcolor=white:box=1:boxcolor=black:x=120:y=200,realtime,scale={w}:{h},format=nv12");
         }
         let mut cmd = command(&self.ff);
+        let codec = if self.hevc {
+            "hevc_nvenc"
+        } else {
+            "h264_nvenc"
+        };
+        let target = format!("{}M", self.rate);
+        let peak_mbps = (self.rate * 3 / 2).max(self.rate + 4);
+        let peak = format!("{peak_mbps}M");
+        let buf = format!("{}M", peak_mbps * 2);
         cmd.args([
             "-f",
             "f32le",
@@ -118,15 +180,29 @@ impl Config {
             "-map",
             "0:a",
             "-c:v",
-            "h264_nvenc",
-            "-preset",
-            "p3",
-            "-tune",
-            "ll",
-            "-rc",
-            "cbr",
-            "-b:v",
-            &format!("{}M", self.rate),
+            codec,
+        ]);
+        if self.vbr {
+            cmd.args([
+                "-preset",
+                "p4",
+                "-tune",
+                "hq",
+                "-rc",
+                "vbr",
+                "-cq",
+                "23",
+                "-b:v",
+                &target,
+                "-maxrate",
+                &peak,
+                "-bufsize",
+                &buf,
+            ]);
+        } else {
+            cmd.args(["-preset", "p3", "-tune", "ll", "-rc", "cbr", "-b:v", &target]);
+        }
+        cmd.args([
             "-bf",
             "0",
             "-g",
@@ -465,7 +541,7 @@ impl Ring {
                     // needed for decoding the start of the requested interval.
                     let from = self.end.saturating_sub(max as u64 * HZ);
                     while self.chunks.len() > 1
-                        && (self.chunks[1].0 <= from || self.bytes > 384 * 1024 * 1024)
+                        && (self.chunks[1].0 <= from || self.bytes > MAX_RING_BYTES)
                     {
                         self.bytes -= self.chunks.pop_front().unwrap().1.len();
                     }
@@ -527,7 +603,7 @@ impl Recording {
         })
     }
 }
-fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>) -> Res<PathBuf> {
+fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>, hevc: bool) -> Res<PathBuf> {
     let mp4 = path.with_extension("mp4");
     let tmp = mp4.with_extension("partial.mp4");
     let mut cmd = command(ff);
@@ -559,10 +635,13 @@ fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>) -> Res<PathBuf> {
         "aac_adtstoasc",
         "-movflags",
         "+faststart",
-    ])
-    .arg(&tmp)
-    .stderr(Stdio::piped())
-    .stdout(Stdio::null());
+    ]);
+    if hevc {
+        cmd.args(["-tag:v", "hvc1"]);
+    }
+    cmd.arg(&tmp)
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null());
     let mut task = cmd.spawn().map_err(err)?;
     let writing = stream.map(|blocks| {
         let mut stdin = task.stdin.take().unwrap();
@@ -606,8 +685,9 @@ fn finish(
     }
     let tx = notify.clone();
     let ff = cfg.ff.clone();
+    let hevc = cfg.hevc;
     workers.push(thread::spawn(move || {
-        let result = export(&ff, rec.path.clone(), None);
+        let result = export(&ff, rec.path.clone(), None, hevc);
         let _ = tx.send(match result {
             Ok(p) => Event::Saved(p),
             Err(e) => Event::Fail(format!("{e} • original: {}", rec.path.display())),
@@ -709,9 +789,10 @@ fn run(
                             let snapshot = ring.snapshot(cfg.seconds);
                             let path = filename(&cfg, true);
                             let ff = cfg.ff.clone();
+                            let hevc = cfg.hevc;
                             let tx = notify.clone();
                             workers.push(thread::spawn(move || {
-                                let _ = tx.send(match export(&ff, path, Some(snapshot)) {
+                                let _ = tx.send(match export(&ff, path, Some(snapshot), hevc) {
                                     Ok(p) => Event::Saved(p),
                                     Err(e) => Event::Fail(e),
                                 });
@@ -817,6 +898,37 @@ pub fn alive(pid: u32) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn config_compat_and_estimate() {
+        assert_eq!(
+            Config::parse_prefs("45 30 24 1 1"),
+            (45, 30, 24, true, 720, false, true)
+        );
+        assert_eq!(
+            Config::parse_prefs("30 60 12 0 0"),
+            (30, 60, 12, false, 1080, false, true)
+        );
+        assert_eq!(
+            Config::parse_prefs("60 60 40 0 1440 1 1"),
+            (60, 60, 40, false, 1440, true, true)
+        );
+        assert_eq!(
+            Config::parse_prefs("15 60 40 1 2160 1 0"),
+            (15, 60, 40, true, 2160, true, false)
+        );
+        let mut c = Config::load(&Prefs::load());
+        c.seconds = 30;
+        c.rate = 12;
+        c.res = 1440;
+        assert_eq!(c.dimensions(), (2560, 1440));
+        assert_eq!(c.res_label(), "2K");
+        let (ram, disk) = c.estimate_mb();
+        assert!((45..=70).contains(&ram));
+        assert!((85..=100).contains(&disk));
+        c.res = 2160;
+        assert_eq!(c.dimensions(), (3840, 2160));
+        assert_eq!(c.res_label(), "4K");
+    }
+    #[test]
     fn bounded() {
         let mut r = Ring::default();
         for i in 0..150 {
@@ -849,7 +961,7 @@ mod tests {
         cfg.seconds = 5;
         cfg.fps = 60;
         cfg.rate = 6;
-        cfg.hd = false;
+        cfg.res = 1080;
         cfg.game = true;
         cfg.pid = Some(std::process::id());
         if std::env::var_os("SUITE_AUDIO_TEST").is_some() {
@@ -900,8 +1012,8 @@ pub fn live_frame_test() {
     cfg.pid = None;
     cfg.rate = 6;
     cfg.fps = 60;
-    for hd in [false, true] {
-        cfg.hd = hd;
+    for res in [1080u32, 720] {
+        cfg.res = res;
         let enc = Encoder::open(&cfg, screen(), 0.).unwrap();
         let mut r = Ring::default();
         let deadline = Instant::now() + Duration::from_secs(7);
@@ -914,10 +1026,7 @@ pub fn live_frame_test() {
         }
         let msg = enc.close();
         assert!(r.duration(60) >= 1, "{msg}");
-        println!(
-            "Live DDA + desktop WASAPI + NVENC: {}p OK",
-            if hd { 720 } else { 1080 }
-        );
+        println!("Live DDA + desktop WASAPI + NVENC: {res}p OK");
     }
 }
 #[cfg(test)]
@@ -1039,7 +1148,7 @@ mod rolling_tests {
         c.seconds = 20;
         c.fps = 30;
         c.rate = 6;
-        c.hd = true;
+        c.res = 720;
         c.game = true;
         c.pid = Some(std::process::id());
         let job = start(c, false, true);

@@ -531,7 +531,7 @@ impl App {
                     self.edit_key(id, p);
                     return;
                 }
-                REC..=MORE => self.studio.invoke(id, hwnd, p, &self.cfg, false),
+                REC..=RC => self.studio.invoke(id, hwnd, p, &self.cfg, false),
                 1 | 2 | 4 => self.mods ^= id as u32,
                 8 => {
                     let items: Vec<_> = keys()

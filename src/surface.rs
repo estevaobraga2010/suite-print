@@ -220,16 +220,58 @@ pub unsafe fn fill(dc: HDC, r: R, c: u32) {
     FillRect(dc, &r.win(), b);
     DeleteObject(b);
 }
+pub unsafe fn round_argb(dc: HDC, r: R, radius: i32, fill_argb: u32, edge_argb: u32) {
+    if r.2 <= 0 || r.3 <= 0 {
+        return;
+    }
+    let mut g = null_mut();
+    if gp::GdipCreateFromHDC(dc, &mut g) != 0 {
+        fill(dc, r, fill_argb & 0x00ff_ffff);
+        return;
+    }
+    gp::GdipSetSmoothingMode(g, 4);
+    gp::GdipSetPixelOffsetMode(g, 4);
+    let mut p = null_mut();
+    if gp::GdipCreatePath(0, &mut p) == 0 {
+        let has_edge = edge_argb >> 24 != 0;
+        let x = r.0;
+        let y = r.1;
+        let w = if has_edge { (r.2 - 1).max(1) } else { r.2 };
+        let h = if has_edge { (r.3 - 1).max(1) } else { r.3 };
+        let d = (radius * 2).clamp(0, w.min(h));
+        if d >= 2 {
+            gp::GdipAddPathArcI(p, x, y, d, d, 180.0, 90.0);
+            gp::GdipAddPathArcI(p, x + w - d, y, d, d, 270.0, 90.0);
+            gp::GdipAddPathArcI(p, x + w - d, y + h - d, d, d, 0.0, 90.0);
+            gp::GdipAddPathArcI(p, x, y + h - d, d, d, 90.0, 90.0);
+        } else {
+            gp::GdipAddPathLineI(p, x, y, x + w, y);
+            gp::GdipAddPathLineI(p, x + w, y, x + w, y + h);
+            gp::GdipAddPathLineI(p, x + w, y + h, x, y + h);
+        }
+        gp::GdipClosePathFigure(p);
+        if fill_argb >> 24 != 0 {
+            let mut brush = null_mut();
+            if gp::GdipCreateSolidFill(fill_argb, &mut brush) == 0 {
+                gp::GdipFillPath(g, brush.cast(), p);
+                gp::GdipDeleteBrush(brush.cast());
+            }
+        }
+        if has_edge {
+            let mut pen = null_mut();
+            if gp::GdipCreatePen1(edge_argb, 1.0, 2, &mut pen) == 0 {
+                gp::GdipDrawPath(g, pen, p);
+                gp::GdipDeletePen(pen);
+            }
+        }
+        gp::GdipDeletePath(p);
+    }
+    gp::GdipDeleteGraphics(g);
+}
 pub unsafe fn round(dc: HDC, r: R, rad: i32, c: u32, edge: u32) {
-    let b = CreateSolidBrush(bgr(c));
-    let p = CreatePen(PS_SOLID, 1, bgr(edge));
-    let ob = SelectObject(dc, b);
-    let op = SelectObject(dc, p);
-    RoundRect(dc, r.0, r.1, r.0 + r.2, r.1 + r.3, rad, rad);
-    SelectObject(dc, ob);
-    SelectObject(dc, op);
-    DeleteObject(b);
-    DeleteObject(p);
+    let f = 0xff00_0000 | c;
+    let e = if edge == c { 0 } else { 0xff00_0000 | edge };
+    round_argb(dc, r, (rad + 1) / 2, f, e);
 }
 pub unsafe fn border(dc: HDC, r: R, c: u32) {
     let b = CreateSolidBrush(bgr(c));

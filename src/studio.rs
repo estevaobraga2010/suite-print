@@ -13,6 +13,8 @@ pub const RATE: usize = 109;
 pub const LENGTH: usize = 110;
 pub const LESS: usize = 111;
 pub const MORE: usize = 112;
+pub const CODEC: usize = 113;
+pub const RC: usize = 114;
 pub const POLL: usize = 48;
 pub struct Studio {
     pub cfg: Config,
@@ -502,9 +504,34 @@ impl Studio {
                 }
             }
             AUDIO => self.cfg.game = !self.cfg.game,
-            SIZE => self.cfg.hd = !self.cfg.hd,
+            SIZE => {
+                let items: Vec<_> = [
+                    (720, "720p   ·   1280×720"),
+                    (1080, "1080p   ·   1920×1080"),
+                    (1440, "2K   ·   2560×1440"),
+                    (2160, "4K   ·   3840×2160"),
+                ]
+                .into_iter()
+                .map(|(n, s)| (n, s.to_string()))
+                .collect();
+                let n = menu(h, p, &items, self.cfg.res as usize);
+                if n != 0 {
+                    self.cfg.res = n as u32;
+                }
+            }
             FPS => self.cfg.fps = 90 - self.cfg.fps,
-            RATE => self.cfg.rate = self.cfg.rate % 24 + 6,
+            RATE => {
+                let items: Vec<_> = record::BITRATES
+                    .into_iter()
+                    .map(|n| (n as usize, format!("{n} Mb/s")))
+                    .collect();
+                let n = menu(h, p, &items, self.cfg.rate as usize);
+                if n != 0 {
+                    self.cfg.rate = n as u32;
+                }
+            }
+            CODEC => self.cfg.hevc = !self.cfg.hevc,
+            RC => self.cfg.vbr = !self.cfg.vbr,
             LENGTH => {
                 let items: Vec<_> = [5, 10, 15, 20, 30, 45, 60, 90, 120]
                     .into_iter()

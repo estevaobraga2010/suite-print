@@ -390,7 +390,7 @@ fn studio_hotkeys() {
         cfg.seconds = 5;
         cfg.fps = 30;
         cfg.rate = 6;
-        cfg.hd = true;
+        cfg.res = 720;
         cfg.game = true;
         app.studio.target = Some((silent.id(), studio::process(silent.id()).unwrap()));
         app.event(WM_HOTKEY, ids[2], 0);

@@ -90,9 +90,10 @@ unsafe fn frame(device: &Com, ctx: &Com, res: &Com, rotation: i32) -> Option<Sur
     let src = res.query(0x6f15aaf2_d208_4e89_9ab4_489535d34f9c)?;
     let mut d: Texture = zeroed();
     call!(src,10,(*mut Texture)->(),&mut d);
-    if d.format != 87 || d.samples != 1 {
+    if (d.format != 87 && d.format != 28) || d.samples != 1 {
         return None;
     }
+    let swap_rb = d.format == 28;
     d.usage = 3;
     d.cpu = 0x20000;
     d.bind = 0;
@@ -121,16 +122,21 @@ unsafe fn frame(device: &Com, ctx: &Com, res: &Com, rotation: i32) -> Option<Sur
                 .cast::<u32>(),
             w as usize,
         );
-        if rotation <= 1 {
+        if rotation <= 1 && !swap_rb {
             pixels[(y * w) as usize..((y + 1) * w) as usize].copy_from_slice(row);
         } else {
             for x in 0..w {
+                let mut px = row[x as usize];
+                if swap_rb {
+                    px = ((px & 0xff) << 16) | (px & 0xff00ff00) | ((px >> 16) & 0xff);
+                }
                 let pos = match rotation {
+                    0 | 1 => y * w + x,
                     2 => x * h + h - 1 - y,
                     3 => (h - y) * w - 1 - x,
                     _ => (w - 1 - x) * h + y,
                 };
-                pixels[pos as usize] = row[x as usize];
+                pixels[pos as usize] = px;
             }
         }
     }
@@ -162,11 +168,16 @@ unsafe fn duplicate(adapter: &Com, output: &Com, rotation: i32) -> Option<Surfac
     if call!(out,22,(Ptr,*mut Ptr)->i32,device.0,&mut dup.0) != 0 {
         return None;
     }
-    for _ in 0..5 {
+    const DXGI_ERROR_WAIT_TIMEOUT: i32 = 0x887A0027u32 as i32;
+    for _ in 0..6 {
         let mut res = Com::default();
         // DXGI_OUTDUPL_FRAME_INFO begins with LastPresentTime. Ignore mouse-only frames.
         let mut info = [0i64; 6];
-        if call!(dup,8,(u32,*mut i64,*mut Ptr)->i32,180,info.as_mut_ptr(),&mut res.0) != 0 {
+        let hr = call!(dup,8,(u32,*mut i64,*mut Ptr)->i32,160,info.as_mut_ptr(),&mut res.0);
+        if hr == DXGI_ERROR_WAIT_TIMEOUT {
+            continue;
+        }
+        if hr != 0 {
             break;
         }
         let image = if info[0] != 0 {
@@ -252,8 +263,8 @@ pub unsafe fn game(hwnd: HWND, b: R) -> bool {
         && r.top <= b.1
         && r.right >= b.0 + b.2
         && r.bottom >= b.1 + b.3
-        && client.right >= b.2
-        && client.bottom >= b.3
+        && (client.right >= b.2 && client.bottom >= b.3
+            || GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION as i32 == 0)
     {
         return true;
     }
