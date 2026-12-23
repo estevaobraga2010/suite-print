@@ -1,0 +1,465 @@
+use super::*;
+#[test]
+fn stretched_coordinates() {
+    let view = R(0, 0, 1920, 1080);
+    assert_eq!(
+        R(480, 270, 960, 540).source(view, 1280, 960),
+        R(320, 240, 640, 480)
+    );
+    assert_eq!(
+        R(1919, 1079, 1, 1).source(view, 1280, 960),
+        R(1279, 959, 1, 1)
+    );
+    assert_eq!(
+        R::between((1440, 810), (480, 270)).source(view, 1280, 960),
+        R(320, 240, 640, 480)
+    );
+}
+#[test]
+fn translations() {
+    assert_eq!(strings::WORDS.len(), 49);
+    assert_eq!(strings::EXTRA.len(), 20);
+    for row in strings::WORDS.iter().chain(strings::EXTRA) {
+        assert!(row.iter().all(|s| !s.is_empty()));
+    }
+}
+unsafe fn graphics() -> usize {
+    let mut token = 0;
+    let init = gp::GdiplusStartupInput {
+        GdiplusVersion: 1,
+        ..zeroed()
+    };
+    assert_eq!(gp::GdiplusStartup(&mut token, &init, null_mut()), 0);
+    token
+}
+#[test]
+fn editor_roundtrip() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut s = Surface::new(1280, 960).unwrap();
+            s.pixels().fill(0);
+            s.pixels()[0] = 0xffffff;
+            assert!(s.black());
+            fill(s.dc, R(0, 0, 1280, 960), 0x235666);
+            assert!(!s.black());
+            let mut d = Doc::new(s.crop(R(320, 240, 640, 480)).unwrap()).unwrap();
+            d.set(Tool::Mask);
+            d.start((10, 15));
+            d.motion((75, 90));
+            d.finish();
+            assert_eq!(GetPixel(d.composed.dc, 20, 20), bgr(0x10171d));
+            d.history(false);
+            assert_eq!(GetPixel(d.composed.dc, 20, 20), bgr(0x235666));
+            d.history(true);
+            assert_eq!(GetPixel(d.composed.dc, 20, 20), bgr(0x10171d));
+            for (i, tool) in [
+                Tool::Box,
+                Tool::Arrow,
+                Tool::Pen,
+                Tool::Pen,
+                Tool::Pen,
+                Tool::Pen,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                d.set(tool);
+                d.style = i % 4;
+                d.start((130, 100 + i as i32 * 30));
+                d.motion((380, 130 + i as i32 * 30));
+                d.finish();
+            }
+            d.set(Tool::Text);
+            let mut note = d.mark((100, 310));
+            note.caption = "Suite Print   2.0".into();
+            d.layers.push(Rc::new(note));
+            d.render();
+            assert!(d.layers.last().unwrap().bounds.2 > 40);
+            d.start((115, 320));
+            d.motion((130, 340));
+            d.finish();
+            assert_eq!(d.layers.last().unwrap().points[0], (115, 330));
+            d.history(false);
+            assert_eq!(d.layers.last().unwrap().points[0], (100, 310));
+            fs::create_dir_all("target/qa").unwrap();
+            let p = Path::new("target/qa/roundtrip.png");
+            assert!(d.composed.save(p));
+            let image = Image::open(p).unwrap();
+            assert_eq!((image.1, image.2), (640, 480));
+            d.set(Tool::Image);
+            d.image = Some(Rc::new(image));
+            d.start((420, 280));
+            assert_eq!(GetPixel(d.composed.dc, 430, 290), bgr(0x10171d));
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+#[test]
+fn render_ui() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            a.size = (994, 660);
+            a.studio.lang = 1;
+            let test_hwnd = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                994,
+                660,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!test_hwnd.is_null());
+            a.studio.hot.register(test_hwnd);
+            a.cfg.lang = 1;
+            a.cfg.quick = false;
+            a.key = 83;
+            a.mods = 6;
+            a.status = "Atalho ativo: Ctrl + Shift + S".into();
+            a.error = false;
+            let panel = Surface::new(994, 660).unwrap();
+            ui::paint(&mut a, panel.dc);
+            fs::create_dir_all("target/qa").unwrap();
+            assert!(panel.save(Path::new("target/qa/settings.png")));
+            for (i, x) in [110, 430, 750].into_iter().enumerate() {
+                assert_eq!(a.hit((x, 155)), EDIT_KEY + i);
+            }
+            a.studio.hot.begin(1);
+            ui::paint(&mut a, panel.dc);
+            assert_eq!(a.hit((110, 155)), 0);
+            assert_eq!(a.hit((602, 439)), KEY_SAVE);
+            assert!(panel.save(Path::new("target/qa/shortcut.png")));
+            a.studio.hot.draft = None;
+            a.studio.hot.release(test_hwnd);
+            DestroyWindow(test_hwnd);
+            a.size = (560, 482);
+            a.mode = Mode::Selection;
+            a.shot = Surface::new(560, 482);
+            a.mouse = (12, 14);
+            let mut preview = Surface::new(560, 482).unwrap();
+            ui::paint(&mut a, preview.dc);
+            let before = preview.pixels().to_vec();
+            a.mouse = (530, 449);
+            ui::paint(&mut a, preview.dc);
+            assert_eq!(
+                before
+                    .iter()
+                    .zip(preview.pixels())
+                    .filter(|(l, r)| **l != **r)
+                    .count(),
+                0
+            );
+            a.shot = None;
+            a.size = (1050, 630);
+            a.mode = Mode::Editor;
+            let image = Surface::new(720, 390).unwrap();
+            fill(image.dc, R(0, 0, 720, 390), 0x284453);
+            let mut doc = Doc::new(image).unwrap();
+            doc.set(Tool::Arrow);
+            doc.start((95, 200));
+            doc.motion((220, 129));
+            doc.finish();
+            a.doc = Some(doc);
+            let editor = Surface::new(1050, 630).unwrap();
+            ui::paint(&mut a, editor.dc);
+            assert!(editor.save(Path::new("target/qa/editor.png")));
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+
+#[test]
+#[ignore = "uses a visible synthetic fullscreen window on an interactive desktop"]
+fn live_game_window() {
+    unsafe {
+        SetProcessDPIAware();
+        let token = graphics();
+        let instance = GetModuleHandleW(null());
+        let class = wide("SuitePrint.Test.Fullscreen");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            style: CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW,
+            hInstance: instance,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: class.as_ptr(),
+            ..zeroed()
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide("Suite Print QA").as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            560,
+            482,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        let mut a = App::new(hwnd);
+        a.cfg.quick = false;
+        a.cfg.delay = 0;
+        a.settings();
+        APP.with(|s| *s.borrow_mut() = Some(a));
+        UpdateWindow(hwnd);
+        let b = capture::monitor(hwnd);
+        let dummy = CreateWindowExW(
+            WS_EX_TOPMOST,
+            wide("STATIC").as_ptr(),
+            null(),
+            WS_POPUP | WS_VISIBLE,
+            b.0,
+            b.1,
+            b.2,
+            b.3,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        assert!(!dummy.is_null());
+        SetForegroundWindow(dummy);
+        UpdateWindow(dummy);
+        let dc = GetDC(dummy);
+        fill(dc, R(0, 0, b.2, b.3), 0x186363);
+        GdiFlush();
+        ReleaseDC(dummy, dc);
+        DwmFlush();
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        assert!(capture::game(dummy, b));
+        assert_eq!(GetForegroundWindow(), dummy);
+        record::live_frame_test();
+        let shot = capture::dxgi(dummy).expect("DXGI");
+        assert_eq!(GetPixel(shot.dc, shot.w / 2, shot.h / 2), bgr(0x186363));
+        let hot = APP.with(|s| s.borrow().as_ref().unwrap().hot);
+        SendMessageW(hwnd, WM_HOTKEY, hot as usize, 0);
+        UpdateWindow(hwnd);
+        APP.with(|s| assert!(s.borrow().as_ref().unwrap().mode == Mode::Selection));
+        let at = |x: i32, y: i32| (x | (y << 16)) as isize;
+        SendMessageW(hwnd, WM_LBUTTONDOWN, 1, at(b.2 / 4, b.3 / 4));
+        SendMessageW(hwnd, WM_MOUSEMOVE, 1, at(b.2 * 3 / 4, b.3 * 3 / 4));
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, at(b.2 * 3 / 4, b.3 * 3 / 4));
+        UpdateWindow(hwnd);
+        APP.with(|s| {
+            let mut state = s.borrow_mut();
+            let a = state.as_mut().unwrap();
+            assert!(a.mode == Mode::Editor);
+            let doc = a.doc.as_mut().unwrap();
+            let im = &doc.base;
+            assert_eq!(GetPixel(im.dc, im.w / 2, im.h / 2), bgr(0x186363));
+            assert!((im.w - b.2 / 2).abs() <= 1 && (im.h - b.3 / 2).abs() <= 1);
+            println!(
+                "DXGI {}x{} -> {}x{}; focus and color OK",
+                b.2, b.3, im.w, im.h
+            );
+            doc.dirty = false;
+        });
+        DestroyWindow(dummy);
+        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        UpdateWindow(hwnd);
+        APP.with(|s| {
+            let a = s.borrow_mut().take().unwrap();
+            assert!(a.mode == Mode::Settings);
+            UnregisterHotKey(hwnd, a.hot);
+        });
+        DestroyWindow(hwnd);
+        gp::GdiplusShutdown(token);
+    }
+}
+
+#[test]
+#[ignore = "NVENC + WASAPI + Win32 shortcut integration"]
+fn studio_hotkeys() {
+    unsafe {
+        use std::{
+            os::windows::process::CommandExt,
+            thread::sleep,
+            time::{Duration, Instant},
+        };
+        let mut silent = std::process::Command::new("powershell.exe")
+            .creation_flags(0x08000000)
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .spawn()
+            .unwrap();
+        let token = graphics();
+        let hwnd = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            994,
+            660,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        let mut app = App::new(hwnd);
+        assert!((0..3).all(|i| app.studio.hot.active(i)));
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/qa")
+            .join(format!(
+                "bindings-{}-{}",
+                std::process::id(),
+                GetTickCount64()
+            ));
+        app.cfg.dir = dir.clone();
+        app.studio.hot.release(hwnd);
+        app.studio.hot = VideoKeys::load(&dir);
+        app.studio.hot.register(hwnd);
+        let original = app.studio.hot.values;
+        for i in 0..3 {
+            app.action(EDIT_KEY + i);
+            app.capture_key(WM_HOTKEY, 0, (((VK_F19 as usize + i) << 16) | 3) as isize);
+            app.action(KEY_SAVE);
+            assert!(app.studio.hot.draft.is_none());
+            assert!(app.studio.hot.active(i));
+            assert_eq!(app.studio.hot.action(app.studio.hot.id(i)), Some(REC + i));
+            assert_eq!(app.studio.hot.action(REC + i), None);
+        }
+        let custom = app.studio.hot.values;
+        assert_eq!(custom, VideoKeys::load(&dir).values);
+        app.action(EDIT_KEY);
+        for conflict in [
+            custom[1],
+            Binding {
+                mods: app.cfg.mods,
+                key: app.cfg.key,
+            },
+            Binding { mods: 0, key: 65 },
+        ] {
+            app.studio.hot.draft.as_mut().unwrap().binding = conflict;
+            app.action(KEY_SAVE);
+            assert!(!app.studio.hot.draft.as_ref().unwrap().error.is_empty());
+            assert_eq!(app.studio.hot.values, custom);
+        }
+        let busy = Binding {
+            mods: 3,
+            key: VK_F22 as u32,
+        };
+        assert_ne!(RegisterHotKey(null_mut(), 901, busy.mods, busy.key), 0);
+        app.studio.hot.draft.as_mut().unwrap().binding = busy;
+        app.action(KEY_SAVE);
+        assert!(app.studio.hot.draft.is_some());
+        assert_eq!(VideoKeys::load(&dir).values, custom);
+        UnregisterHotKey(null_mut(), 901);
+        app.action(KEY_DEFAULT);
+        assert_eq!(app.studio.hot.draft.as_ref().unwrap().binding, original[0]);
+        app.capture_key(WM_KEYDOWN, VK_ESCAPE as usize, 0);
+        assert_eq!(app.studio.hot.values, custom);
+        // Make the preferences directory an ordinary file to simulate a failed save.
+        app.cfg.dir = dir.join("atalho-gravacao.txt");
+        app.action(EDIT_KEY);
+        app.studio.hot.draft.as_mut().unwrap().binding = busy;
+        app.action(KEY_SAVE);
+        assert!(app.studio.hot.draft.is_some());
+        assert_eq!(app.studio.hot.values, custom);
+        assert_ne!(RegisterHotKey(null_mut(), 901, busy.mods, busy.key), 0);
+        UnregisterHotKey(null_mut(), 901);
+        app.action(KEY_CANCEL);
+        app.cfg.dir = dir.clone();
+        let ids = std::array::from_fn::<_, 3, _>(|i| app.studio.hot.id(i));
+        println!("Test bindings: {:?}, ids {:?}", custom, ids);
+        let cfg = &mut app.studio.cfg;
+        let videos = std::env::current_dir()
+            .unwrap()
+            .join("target/qa/shortcuts")
+            .join(format!("run-{}", GetTickCount64()));
+        cfg.ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
+        cfg.folder = videos.clone();
+        cfg.pattern = true;
+        cfg.seconds = 5;
+        cfg.fps = 30;
+        cfg.rate = 6;
+        cfg.hd = true;
+        cfg.game = true;
+        app.studio.target = Some((silent.id(), studio::process(silent.id()).unwrap()));
+        app.event(WM_HOTKEY, ids[2], 0);
+        assert!(app.studio.running.is_none());
+        app.event(WM_HOTKEY, ids[1], 0);
+        let start = Instant::now();
+        let mut step = 0;
+        loop {
+            assert!(
+                start.elapsed().as_secs() < 19,
+                "timeout {}",
+                app.studio.note
+            );
+            sleep(Duration::from_millis(80));
+            app.event(WM_TIMER, POLL, 0);
+            assert!(!app.studio.bad, "{}", app.studio.note);
+            match step {
+                0 if app.studio.buffered >= 1 => {
+                    app.event(WM_HOTKEY, ids[0], 0);
+                    step += 1;
+                }
+                1 if app.studio.buffered >= 5 => {
+                    app.event(WM_HOTKEY, ids[0], 0);
+                    assert!(app.studio.replay && !app.studio.rec);
+                    step += 1;
+                }
+                2 if start.elapsed().as_millis() > 6800 => {
+                    app.event(WM_HOTKEY, ids[2], 0);
+                    step += 1;
+                }
+                3 if app.studio.note.contains("Clip-") => {
+                    app.event(WM_HOTKEY, ids[1], 0);
+                    step += 1;
+                }
+                4 if app.studio.running.is_none() => break,
+                _ => {}
+            }
+        }
+        let files: Vec<_> = fs::read_dir(videos)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|s| s == "mp4"))
+            .collect();
+        assert!(files.len() >= 2);
+        let _ = silent.kill();
+        let _ = silent.wait();
+        app.studio.hot.release(hwnd);
+        app.studio.hot = VideoKeys::load(&dir);
+        app.studio.hot.register(hwnd);
+        assert_eq!(app.studio.hot.values, custom);
+        assert!((0..3).all(|i| app.studio.hot.active(i)));
+        for i in 0..3 {
+            app.action(EDIT_KEY + i);
+            app.action(KEY_DEFAULT);
+            app.capture_key(WM_KEYDOWN, VK_RETURN as usize, 0);
+        }
+        assert_eq!(app.studio.hot.values, original);
+        assert_eq!(VideoKeys::load(&dir).values, original);
+        app.studio.hot.release(hwnd);
+        for file in [
+            "atalho-gravacao.txt",
+            "atalho-replay.txt",
+            "atalho-clipe.txt",
+        ] {
+            fs::remove_file(dir.join(file)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+        UnregisterHotKey(hwnd, app.hot);
+        DestroyWindow(hwnd);
+        gp::GdiplusShutdown(token);
+    }
+}

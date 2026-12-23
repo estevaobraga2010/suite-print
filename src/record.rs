@@ -1,0 +1,1071 @@
+//! One NVENC session feeds both manual recordings and a bounded replay cache.
+use super::*;
+use std::{
+    collections::VecDeque,
+    io::{self, BufWriter, Read, Write},
+    os::windows::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+const HIDDEN: u32 = 0x08000000;
+const PACKET: usize = 188;
+type Res<T> = Result<T, String>;
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+#[derive(Clone)]
+pub struct Config {
+    pub ff: PathBuf,
+    pub folder: PathBuf,
+    pub seconds: u32,
+    pub fps: u32,
+    pub rate: u32,
+    pub game: bool,
+    pub pid: Option<u32>,
+    pub hd: bool,
+    #[cfg(test)]
+    pub pattern: bool,
+}
+impl Config {
+    pub fn load(p: &Prefs) -> Self {
+        let path = std::env::current_exe().unwrap();
+        let video_dir = if path.with_file_name("SuitePrint.language").exists() {
+            let mut dir = [0; 260];
+            if unsafe {
+                SHGetFolderPathW(
+                    null_mut(),
+                    CSIDL_MYVIDEO as _,
+                    null_mut(),
+                    0,
+                    dir.as_mut_ptr(),
+                )
+            } == 0
+            {
+                PathBuf::from(from_buf(&dir)).join("Suite Print")
+            } else {
+                p.shots.join("Videos")
+            }
+        } else {
+            path.with_file_name("Videos")
+        };
+        let text = fs::read_to_string(p.dir.join("video.txt")).unwrap_or_default();
+        let mut fields = text
+            .split_whitespace()
+            .map(|x| x.parse::<u32>().unwrap_or(0));
+        Self {
+            ff: path.with_file_name("Media").join("ffmpeg.exe"),
+            folder: video_dir,
+            seconds: fields
+                .next()
+                .filter(|n| (5..=120).contains(n))
+                .unwrap_or(30),
+            fps: fields.next().filter(|n| [30, 60].contains(n)).unwrap_or(60),
+            rate: fields
+                .next()
+                .filter(|n| [6, 12, 18, 24].contains(n))
+                .unwrap_or(12),
+            game: fields.next() == Some(1),
+            pid: None,
+            hd: fields.next() == Some(1),
+            #[cfg(test)]
+            pattern: false,
+        }
+    }
+    pub fn prefs(&self) -> String {
+        format!(
+            "{} {} {} {} {}",
+            self.seconds, self.fps, self.rate, self.game as u8, self.hd as u8
+        )
+    }
+    fn encoder(&self, screen: (i32, i32), offset: f64) -> Command {
+        let (w, h) = if self.hd { (1280, 720) } else { (1920, 1080) };
+        let fps = self.fps;
+        let mut source = format!("ddagrab=output_idx=0:framerate={fps}:draw_mouse=1:dup_frames=1");
+        // At native resolution Direct3D textures go straight into NVENC.
+        // Only download and rescale for an actual size/aspect change.
+        if screen != (w, h) {
+            source +=
+                &format!(",hwdownload,format=bgra,scale={w}:{h}:flags=fast_bilinear,format=nv12");
+        }
+        #[cfg(test)]
+        if self.pattern {
+            source = format!("testsrc2=s=640x480:r={fps},drawtext=fontfile='C\\:/Windows/Fonts/arial.ttf':text='%{{pts}}':fontsize=45:fontcolor=white:box=1:boxcolor=black:x=120:y=200,realtime,scale={w}:{h},format=nv12");
+        }
+        let mut cmd = command(&self.ff);
+        cmd.args([
+            "-f",
+            "f32le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-probesize",
+            "32",
+            "-analyzeduration",
+            "0",
+            "-i",
+            "pipe:0",
+            "-filter_complex",
+            &format!("{source},fps={fps},setsar=1[v]"),
+            "-map",
+            "[v]",
+            "-map",
+            "0:a",
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p3",
+            "-tune",
+            "ll",
+            "-rc",
+            "cbr",
+            "-b:v",
+            &format!("{}M", self.rate),
+            "-bf",
+            "0",
+            "-g",
+            &fps.to_string(),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-shortest",
+            "-output_ts_offset",
+            &format!("{offset:.4}"),
+            "-mpegts_start_pid",
+            "256",
+            "-mpegts_pmt_start_pid",
+            "4096",
+            "-muxdelay",
+            "0",
+            "-flush_packets",
+            "1",
+            "-f",
+            "mpegts",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        cmd
+    }
+}
+fn command(ff: &Path) -> Command {
+    let mut c = Command::new(ff);
+    c.creation_flags(HIDDEN).args([
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostats",
+        "-n",
+    ]);
+    c
+}
+pub enum Action {
+    Set(bool, bool),
+    Clip,
+    Exit,
+}
+pub enum Event {
+    Ready,
+    Buffer(u32, u32),
+    Saved(PathBuf),
+    Info(String),
+    Fail(String),
+    Stopped,
+}
+pub struct Job {
+    pub tx: Sender<Action>,
+    pub rx: Receiver<Event>,
+    pub handle: JoinHandle<()>,
+}
+pub fn start(cfg: Config, rec: bool, replay: bool) -> Job {
+    let (tx, input) = mpsc::channel();
+    let (notify, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        if let Err(e) = run(cfg, rec, replay, input, notify.clone()) {
+            let _ = notify.send(Event::Fail(e));
+        }
+        let _ = notify.send(Event::Stopped);
+    });
+    Job { tx, rx, handle }
+}
+
+fn sound(
+    pid: Option<u32>,
+    mut pipe: impl Write,
+    stop: Arc<AtomicBool>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use wasapi::*;
+    initialize_mta().ok()?;
+    let mut client = if let Some(pid) = pid {
+        AudioClient::new_application_loopback_client(pid, true)?
+    } else {
+        get_default_device(&Direction::Render)?.get_iaudioclient()?
+    };
+    let fmt = WaveFormat::new(32, 32, &SampleType::Float, 48000, 2, None);
+    client.initialize_client(
+        &fmt,
+        &Direction::Capture,
+        &StreamMode::EventsShared {
+            autoconvert: true,
+            buffer_duration_hns: 0,
+        },
+    )?;
+    let event = client.set_get_eventhandle()?;
+    let capture = client.get_audiocaptureclient()?;
+    client.start_stream()?;
+    let mut data = vec![0u8; 48000 * 8];
+    let silence = [0u8; 3840];
+    let base = Instant::now();
+    let mut sent = 0u64;
+    while !stop.load(Ordering::Relaxed) {
+        let _ = event.wait_for_event(20);
+        // WASAPI may deliver no packets while the render device is idle. Advance
+        // the PCM clock with silence, keeping a small allowance for device jitter.
+        let now = (base.elapsed().as_micros() * 48 / 1000) as u64;
+        while capture.get_next_packet_size()?.unwrap_or(0) > 0 {
+            let (frames, flags) = capture.read_from_device(&mut data)?;
+            if frames == 0 {
+                break;
+            }
+            let n = frames as usize * 8;
+            if flags.silent {
+                data[..n].fill(0);
+            }
+            if sent < now + 2400 {
+                pipe.write_all(&data[..n])?;
+                sent += frames as u64;
+            }
+        }
+        while sent + 1920 < now {
+            pipe.write_all(&silence)?;
+            sent += 480;
+        }
+    }
+    client.stop_stream()?;
+    Ok(())
+}
+
+struct Encoder {
+    child: Child,
+    stop: Arc<AtomicBool>,
+    feed: JoinHandle<Res<()>>,
+    errors: JoinHandle<String>,
+    output: Receiver<Vec<u8>>,
+    reader: Option<JoinHandle<()>>,
+}
+impl Encoder {
+    fn open(cfg: &Config, screen: (i32, i32), offset: f64) -> Res<Self> {
+        let mut child = cfg
+            .encoder(screen, offset)
+            .spawn()
+            .map_err(|e| format!("FFmpeg: {e}"))?;
+        let pipe = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let mut log = child.stderr.take().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let quit = stop.clone();
+        let pid = cfg.pid;
+        let feed = thread::spawn(move || sound(pid, pipe, quit).map_err(err));
+        let errors = thread::spawn(move || {
+            let mut last = VecDeque::new();
+            let mut buf = [0; 2048];
+            while let Ok(n) = log.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                last.extend(&buf[..n]);
+                if last.len() > 4096 {
+                    last.drain(..last.len() - 4096);
+                }
+            }
+            String::from_utf8_lossy(last.make_contiguous()).to_string()
+        });
+        let (tx, rx) = mpsc::sync_channel(12);
+        let reader = thread::spawn(move || {
+            let mut buf = [0u8; 32768];
+            // A Windows pipe can split an encoded frame at any byte. Hand off
+            // only at PES boundaries so clipping during a keyframe is safe.
+            let mut bytes = Vec::with_capacity(65536);
+            let mut cursor = 0;
+            while let Ok(n) = output.read(&mut buf) {
+                if n == 0 {
+                    if !bytes.is_empty() {
+                        let _ = tx.send(bytes);
+                    }
+                    return;
+                }
+                bytes.extend_from_slice(&buf[..n]);
+                while cursor + PACKET <= bytes.len() {
+                    let p = &bytes[cursor..cursor + PACKET];
+                    if p[0] != 0x47 || bytes.len() > 16 * 1024 * 1024 {
+                        return;
+                    }
+                    if cursor > 0 && p[1] & 0x5f == 0x41 && p[2] == 0 {
+                        let tail = bytes.split_off(cursor);
+                        if tx.send(std::mem::replace(&mut bytes, tail)).is_err() {
+                            return;
+                        }
+                        cursor = 0;
+                    }
+                    cursor += PACKET;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            stop,
+            feed,
+            errors,
+            output: rx,
+            reader: Some(reader),
+        })
+    }
+    fn close(mut self) -> String {
+        self.stop.store(true, Ordering::Relaxed);
+        drop(self.output);
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        if let Some(j) = self.reader.take() {
+            let _ = j.join();
+        }
+        let log = self.errors.join().unwrap_or_default();
+        let audio = self
+            .feed
+            .join()
+            .unwrap_or_else(|_| Err("WASAPI".into()))
+            .err()
+            .unwrap_or_default();
+        if !audio.is_empty() && !audio.contains("109") && !audio.contains("232") {
+            format!("WASAPI: {audio}")
+        } else {
+            format!(
+                "NVENC / DXGI: {}",
+                log.lines()
+                    .find(|s| !s.contains("DTS"))
+                    .unwrap_or("sem quadros")
+            )
+        }
+    }
+}
+
+// MPEG-TS is carried only inside the app. Keep PAT/PMT and complete GOPs
+// starting at random-access H.264 frames, never raw screen images.
+#[derive(Default)]
+struct Ring {
+    pat: Vec<u8>,
+    pmt: Vec<u8>,
+    chunks: VecDeque<(u64, Arc<Vec<u8>>)>,
+    end: u64,
+    last_pts: Option<u64>,
+    frames: u32,
+    bytes: usize,
+    partial: Vec<u8>,
+}
+const HZ: u64 = 90000;
+// MPEG-TS presentation timestamps wrap after 2^33 ticks.
+fn pts(packet: &[u8]) -> Option<u64> {
+    let offset = 4 + if packet[3] & 32 != 0 {
+        packet[4] as usize + 1
+    } else {
+        0
+    };
+    let pes = packet.get(offset..offset + 14)?;
+    if !pes.starts_with(&[0, 0, 1]) || pes[7] & 128 == 0 || pes[8] < 5 {
+        return None;
+    }
+    let p = &pes[9..];
+    Some(
+        ((p[0] as u64 & 14) << 29)
+            | ((p[1] as u64) << 22)
+            | ((p[2] as u64 & 254) << 14)
+            | ((p[3] as u64) << 7)
+            | (p[4] as u64 >> 1),
+    )
+}
+struct Snapshot {
+    blocks: Vec<Arc<Vec<u8>>>,
+    preroll: u64,
+}
+impl Ring {
+    fn clear(&mut self) {
+        self.chunks.clear();
+        self.end = 0;
+        self.last_pts = None;
+        self.frames = 0;
+        self.bytes = 0;
+    }
+    fn push(
+        &mut self,
+        data: &[u8],
+        max: u32,
+        fps: u32,
+        out: &mut Option<Recording>,
+    ) -> io::Result<()> {
+        let mut all = std::mem::take(&mut self.partial);
+        all.extend_from_slice(data);
+        let mut packets = all.chunks_exact(PACKET);
+        for p in &mut packets {
+            if p[0] != 0x47 {
+                return Err(io::Error::other("MPEG-TS"));
+            }
+            let pid = ((p[1] as u16 & 31) << 8) | p[2] as u16;
+            if pid == 0 {
+                self.pat = p.to_vec();
+            }
+            if pid == 4096 {
+                self.pmt = p.to_vec();
+            }
+            if let Some(f) = out.as_mut() {
+                if f.started {
+                    f.writer.write_all(p)?;
+                }
+            }
+            if pid == 256 && p[1] & 64 != 0 {
+                let key = p[3] & 32 != 0 && p[4] > 0 && p[5] & 64 != 0;
+                if key && !self.pat.is_empty() && !self.pmt.is_empty() {
+                    let head = [self.pat.as_slice(), self.pmt.as_slice()].concat();
+                    if let Some(f) = out.as_mut() {
+                        if !f.started {
+                            f.writer.write_all(&head)?;
+                            f.writer.write_all(p)?;
+                            f.started = true;
+                        }
+                    }
+                    if max > 0 {
+                        self.frames = 0;
+                        self.bytes += head.len();
+                        self.chunks.push_back((self.end, Arc::new(head)));
+                    }
+                }
+                if max > 0 && !self.chunks.is_empty() {
+                    let tick = HZ / fps as u64;
+                    let current = pts(p);
+                    let delta = current
+                        .zip(self.last_pts)
+                        .map(|(now, prev)| now.wrapping_sub(prev) & ((1 << 33) - 1))
+                        .filter(|d| *d > 0 && *d < 60 * HZ)
+                        .unwrap_or(tick);
+                    self.last_pts = current;
+                    self.end += delta;
+                    if key {
+                        self.chunks.back_mut().unwrap().0 = self.end.saturating_sub(tick);
+                    }
+                    // Evict on every frame. Retain just the one preceding keyframe
+                    // needed for decoding the start of the requested interval.
+                    let from = self.end.saturating_sub(max as u64 * HZ);
+                    while self.chunks.len() > 1
+                        && (self.chunks[1].0 <= from || self.bytes > 384 * 1024 * 1024)
+                    {
+                        self.bytes -= self.chunks.pop_front().unwrap().1.len();
+                    }
+                }
+                self.frames = self.frames.saturating_add(1);
+            }
+            if max > 0 {
+                if let Some((_, buf)) = self.chunks.back_mut() {
+                    if self.frames > fps * 4 || buf.len() > 32 * 1024 * 1024 {
+                        return Err(io::Error::other("NVENC: intervalo de quadros inválido"));
+                    }
+                    Arc::make_mut(buf).extend_from_slice(p);
+                    self.bytes += PACKET;
+                }
+            }
+        }
+        self.partial = packets.remainder().to_vec();
+        Ok(())
+    }
+    fn snapshot(&self, seconds: u32) -> Snapshot {
+        let from = self.end.saturating_sub(seconds as u64 * HZ);
+        let first = self.chunks.front().map_or(from, |b| b.0);
+        Snapshot {
+            blocks: self.chunks.iter().map(|b| b.1.clone()).collect(),
+            preroll: from.saturating_sub(first),
+        }
+    }
+    fn duration(&self, _fps: u32) -> u32 {
+        self.chunks
+            .front()
+            .map_or(0, |b| ((self.end - b.0) / HZ) as u32)
+    }
+}
+fn filename(cfg: &Config, clip: bool) -> PathBuf {
+    let mut t = unsafe { zeroed() };
+    unsafe {
+        GetLocalTime(&mut t);
+    }
+    let prefix = if clip { "Clip" } else { "Video" };
+    cfg.folder.join(format!(
+        "{prefix}-{:04}-{:02}-{:02}_{:02}-{:02}-{:02}-{:03}.mp4",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    ))
+}
+struct Recording {
+    path: PathBuf,
+    writer: BufWriter<fs::File>,
+    started: bool,
+}
+impl Recording {
+    fn new(cfg: &Config) -> Res<Self> {
+        let path = filename(cfg, false).with_extension("ts");
+        let writer =
+            BufWriter::with_capacity(256 * 1024, fs::File::create_new(&path).map_err(err)?);
+        Ok(Self {
+            path,
+            writer,
+            started: false,
+        })
+    }
+}
+fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>) -> Res<PathBuf> {
+    let mp4 = path.with_extension("mp4");
+    let tmp = mp4.with_extension("partial.mp4");
+    let mut cmd = command(ff);
+    if let Some(clip) = &stream {
+        cmd.args(["-f", "mpegts", "-i", "pipe:0"])
+            .stdin(Stdio::piped());
+        // Hide the decoder preroll via an MP4 edit list; avoid re-encoding.
+        cmd.args([
+            "-output_ts_offset",
+            &format!("{:.9}", -(clip.preroll as f64) / HZ as f64),
+            "-avoid_negative_ts",
+            "disabled",
+            "-use_editlist",
+            "1",
+        ]);
+    } else {
+        cmd.arg("-i")
+            .arg(&path)
+            .args(["-avoid_negative_ts", "make_zero"]);
+    }
+    cmd.args([
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0",
+        "-c",
+        "copy",
+        "-bsf:a",
+        "aac_adtstoasc",
+        "-movflags",
+        "+faststart",
+    ])
+    .arg(&tmp)
+    .stderr(Stdio::piped())
+    .stdout(Stdio::null());
+    let mut task = cmd.spawn().map_err(err)?;
+    let writing = stream.map(|blocks| {
+        let mut stdin = task.stdin.take().unwrap();
+        thread::spawn(move || {
+            blocks
+                .blocks
+                .iter()
+                .try_for_each(|bytes| stdin.write_all(bytes))
+        })
+    });
+    let output = task.wait_with_output().map_err(err)?;
+    let ok = writing.is_none_or(|j| j.join().is_ok_and(|r| r.is_ok()));
+    if !output.status.success() || !ok {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "MP4: {}",
+            String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .next()
+                .unwrap_or("erro")
+        ));
+    }
+    fs::rename(&tmp, &mp4).map_err(err)?;
+    if path.extension().is_some_and(|s| s == "ts") {
+        let _ = fs::remove_file(path);
+    }
+    Ok(mp4)
+}
+
+fn finish(
+    mut rec: Recording,
+    cfg: &Config,
+    workers: &mut Vec<JoinHandle<()>>,
+    notify: &Sender<Event>,
+) -> Res<()> {
+    rec.writer.flush().map_err(err)?;
+    drop(rec.writer);
+    if !rec.started {
+        let _ = fs::remove_file(rec.path);
+        return Err("Aguarde o primeiro quadro do NVENC.".into());
+    }
+    let tx = notify.clone();
+    let ff = cfg.ff.clone();
+    workers.push(thread::spawn(move || {
+        let result = export(&ff, rec.path.clone(), None);
+        let _ = tx.send(match result {
+            Ok(p) => Event::Saved(p),
+            Err(e) => Event::Fail(format!("{e} • original: {}", rec.path.display())),
+        });
+    }));
+    Ok(())
+}
+fn screen() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+fn run(
+    cfg: Config,
+    manual: bool,
+    mut replay: bool,
+    input: Receiver<Action>,
+    notify: Sender<Event>,
+) -> Res<()> {
+    if cfg.game && cfg.pid.is_none() {
+        return Err("Selecione o jogo ou use o atalho nele.".into());
+    }
+    fs::create_dir_all(&cfg.folder).map_err(err)?;
+    let mut workers: Vec<JoinHandle<()>> = vec![];
+    let mut ring = Ring::default();
+    let mut out = if manual {
+        Some(Recording::new(&cfg)?)
+    } else {
+        None
+    };
+    let mut size = screen();
+    let clock = Instant::now();
+    let mut ready = false;
+    let mut previous = 0;
+    let mut retries = 0;
+    let mut health = Instant::now();
+    let result = 'session: loop {
+        let enc = match Encoder::open(&cfg, size, clock.elapsed().as_secs_f64()) {
+            Ok(e) => e,
+            Err(e) => break Err(e),
+        };
+        let mut last = Instant::now();
+        let mut stopping = None;
+        let mut changed = false;
+        let mut failure = None;
+        loop {
+            workers.retain(|j| !j.is_finished());
+            if stopping.is_none() {
+                let probe = health.elapsed() >= Duration::from_millis(250);
+                if probe {
+                    health = Instant::now();
+                }
+                if probe && cfg.pid.is_some_and(|pid| !alive(pid)) {
+                    let _ =
+                        notify.send(Event::Info("Jogo encerrado. Captura interrompida.".into()));
+                    stopping = Some(Instant::now());
+                }
+                while let Ok(cmd) = input.try_recv() {
+                    match cmd {
+                        Action::Exit => {
+                            stopping = Some(Instant::now());
+                            break;
+                        }
+                        Action::Set(rec, buffer) => {
+                            if !rec && !buffer {
+                                stopping = Some(Instant::now());
+                                break;
+                            }
+                            replay = buffer;
+                            if !buffer {
+                                ring.clear();
+                                previous = 0;
+                            }
+                            if rec && out.is_none() {
+                                match Recording::new(&cfg) {
+                                    Ok(f) => out = Some(f),
+                                    Err(e) => {
+                                        failure = Some(e);
+                                        break;
+                                    }
+                                }
+                            } else if !rec {
+                                if let Some(f) = out.take() {
+                                    if let Err(e) = finish(f, &cfg, &mut workers, &notify) {
+                                        let _ = notify.send(Event::Fail(e));
+                                    }
+                                }
+                            }
+                        }
+                        Action::Clip => {
+                            if !replay || ring.chunks.is_empty() {
+                                let _ =
+                                    notify.send(Event::Info("Replay ainda sem quadros.".into()));
+                                continue;
+                            }
+                            if workers.len() >= 2 {
+                                let _ =
+                                    notify.send(Event::Info("Aguarde o clipe anterior.".into()));
+                                continue;
+                            }
+                            let snapshot = ring.snapshot(cfg.seconds);
+                            let path = filename(&cfg, true);
+                            let ff = cfg.ff.clone();
+                            let tx = notify.clone();
+                            workers.push(thread::spawn(move || {
+                                let _ = tx.send(match export(&ff, path, Some(snapshot)) {
+                                    Ok(p) => Event::Saved(p),
+                                    Err(e) => Event::Fail(e),
+                                });
+                            }));
+                        }
+                    }
+                }
+                if failure.is_some() {
+                    break;
+                }
+                if probe && screen() != size {
+                    changed = true;
+                    break;
+                }
+            }
+            if let Some(when) = stopping {
+                enc.stop.store(true, Ordering::Relaxed);
+                if when.elapsed() > Duration::from_secs(2) {
+                    break;
+                }
+            }
+            match enc.output.recv_timeout(Duration::from_millis(30)) {
+                Ok(data) => {
+                    last = Instant::now();
+                    if let Err(e) = ring.push(
+                        &data,
+                        if replay { cfg.seconds } else { 0 },
+                        cfg.fps,
+                        &mut out,
+                    ) {
+                        failure = Some(err(e));
+                        break;
+                    }
+                    if !ready
+                        && (out.as_ref().is_some_and(|r| r.started) || !ring.chunks.is_empty())
+                    {
+                        ready = true;
+                        let _ = notify.send(Event::Ready);
+                    }
+                    let available = ring.duration(cfg.fps).min(cfg.seconds);
+                    let elapsed = (ring.end / HZ) as u32;
+                    if previous != elapsed {
+                        previous = elapsed;
+                        let _ = notify.send(Event::Buffer(available, elapsed));
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(_) => {
+                    if stopping.is_none()
+                        && (enc.feed.is_finished() || last.elapsed() > Duration::from_secs(5))
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        let why = enc.close();
+        if let Some(e) = failure {
+            break 'session Err(e);
+        }
+        if stopping.is_some() {
+            break 'session Ok(());
+        }
+        if changed || screen() != size || ready && retries < 2 && !why.starts_with("WASAPI") {
+            retries += 1;
+            if retries > 10 {
+                break Err(why);
+            }
+            thread::sleep(Duration::from_millis(180));
+            size = screen();
+            ring.partial.clear();
+            ring.pat.clear();
+            ring.pmt.clear();
+            continue;
+        }
+        break Err(why);
+    };
+    if let Some(f) = out {
+        if let Err(e) = finish(f, &cfg, &mut workers, &notify) {
+            if result.is_ok() {
+                let _ = notify.send(Event::Fail(e));
+            }
+        }
+    }
+    for j in workers {
+        let _ = j.join();
+    }
+    result
+}
+pub fn alive(pid: u32) -> bool {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0;
+        let ok = GetExitCodeProcess(h, &mut code) != 0 && code == 259;
+        CloseHandle(h);
+        ok
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded() {
+        let mut r = Ring::default();
+        for i in 0..150 {
+            for pid in [0u16, 4096, 256] {
+                let mut p = [0; 188];
+                p[0] = 0x47;
+                p[1] = 64 | (pid >> 8) as u8;
+                p[2] = pid as u8;
+                p[3] = 48;
+                p[4] = 1;
+                p[5] = 64;
+                p[10] = i;
+                r.push(&p[..63], 30, 1, &mut None).unwrap();
+                r.push(&p[63..], 30, 1, &mut None).unwrap();
+            }
+        }
+        assert_eq!(r.chunks.len(), 30);
+        assert_eq!(r.duration(60), 30);
+        assert_eq!(r.snapshot(30).blocks.last().unwrap()[386], 149);
+        assert!(r.bytes < 188 * 6 * 31);
+    }
+    #[test]
+    #[ignore = "requires audio device and NVENC"]
+    fn nvenc_pipeline() {
+        let p = Prefs::load();
+        let mut cfg = Config::load(&p);
+        cfg.ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
+        cfg.folder = std::env::current_dir().unwrap().join("target/qa/video");
+        cfg.pattern = true;
+        cfg.seconds = 5;
+        cfg.fps = 60;
+        cfg.rate = 6;
+        cfg.hd = false;
+        cfg.game = true;
+        cfg.pid = Some(std::process::id());
+        if std::env::var_os("SUITE_AUDIO_TEST").is_some() {
+            audio_check::play();
+        }
+        let job = start(cfg, true, true);
+        let mut saved = 0;
+        let mut clipped = false;
+        loop {
+            match job
+                .rx
+                .recv_timeout(Duration::from_secs(14))
+                .expect("timeout")
+            {
+                Event::Ready => println!("NVENC ready"),
+                Event::Buffer(n, _) => {
+                    println!("buffer {n}");
+                    if n == 5 && !clipped {
+                        thread::sleep(Duration::from_millis(2650));
+                        job.tx.send(Action::Clip).unwrap();
+                        clipped = true;
+                    }
+                }
+                Event::Saved(p) => {
+                    println!("saved {}", p.display());
+                    saved += 1;
+                    if saved == 1 {
+                        job.tx.send(Action::Set(false, true)).unwrap();
+                    } else {
+                        job.tx.send(Action::Exit).unwrap();
+                    }
+                }
+                Event::Info(s) => println!("{s}"),
+                Event::Fail(e) => panic!("{e}"),
+                Event::Stopped => break,
+            }
+        }
+        job.handle.join().unwrap();
+        assert_eq!(saved, 2);
+    }
+}
+
+#[cfg(test)]
+pub fn live_frame_test() {
+    let mut cfg = Config::load(&Prefs::load());
+    cfg.ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
+    cfg.game = false;
+    cfg.pid = None;
+    cfg.rate = 6;
+    cfg.fps = 60;
+    for hd in [false, true] {
+        cfg.hd = hd;
+        let enc = Encoder::open(&cfg, screen(), 0.).unwrap();
+        let mut r = Ring::default();
+        let deadline = Instant::now() + Duration::from_secs(7);
+        while r.duration(60) < 1 && Instant::now() < deadline {
+            if let Ok(data) = enc.output.recv_timeout(Duration::from_millis(400)) {
+                r.push(&data, 5, 60, &mut None).unwrap();
+            } else if enc.feed.is_finished() {
+                break;
+            }
+        }
+        let msg = enc.close();
+        assert!(r.duration(60) >= 1, "{msg}");
+        println!(
+            "Live DDA + desktop WASAPI + NVENC: {}p OK",
+            if hd { 720 } else { 1080 }
+        );
+    }
+}
+#[cfg(test)]
+mod audio_check {
+    use super::*;
+    // Compare two different low-level test tones without saving desktop sound.
+    pub fn play() {
+        let file = std::env::current_dir().unwrap().join("target/qa/game.wav");
+        unsafe {
+            let dll = LoadLibraryExW(
+                wide("winmm.dll").as_ptr(),
+                null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            assert!(!dll.is_null());
+            let play: unsafe extern "system" fn(*const u16, HMODULE, u32) -> i32 =
+                std::mem::transmute(GetProcAddress(dll, c"PlaySoundW".as_ptr().cast()).unwrap());
+            assert_ne!(
+                play(wide(&file.to_string_lossy()).as_ptr(), null_mut(), 0x2000b),
+                0
+            );
+        }
+    }
+    #[test]
+    #[ignore = "two short calibration tones with an external test player"]
+    fn audio_sources() {
+        play();
+        for pid in [None, Some(std::process::id())] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let quit = stop.clone();
+            let thread = thread::spawn(move || {
+                let mut data = Vec::new();
+                sound(pid, &mut data, quit).unwrap();
+                data
+            });
+            thread::sleep(Duration::from_millis(1500));
+            stop.store(true, Ordering::Relaxed);
+            let data = thread.join().unwrap();
+            assert!(data.len() > 48000 * 8);
+            let amplitude = |hz: f64| {
+                let mut strength = 0f64;
+                for packet in data.chunks_exact(4800 * 8).skip(2) {
+                    let (mut x, mut y) = (0., 0.);
+                    for (n, s) in packet.chunks_exact(8).enumerate() {
+                        let f = f32::from_le_bytes(s[..4].try_into().unwrap()) as f64;
+                        let angle = n as f64 * std::f64::consts::TAU * hz / 48000.;
+                        x += f * angle.sin();
+                        y += f * angle.cos();
+                    }
+                    strength += x.hypot(y);
+                }
+                strength
+            };
+            let (a, b) = (amplitude(440.), amplitude(660.));
+            println!(
+                "Game-only={} 440Hz={a:.3} other-process 660Hz={b:.3}",
+                pid.is_some()
+            );
+            assert!(a > 0.01);
+            if pid.is_some() {
+                assert!(b < a * 0.04);
+            } else {
+                assert!(b > 0.01);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod rolling_tests {
+    use super::*;
+    #[test]
+    fn thirty_minutes() {
+        let mut r = Ring::default();
+        let mut saved = None;
+        for n in 0..(1800u32 * 30 + 11) {
+            for pid in [0u16, 4096, 256] {
+                if n % 30 != 0 && pid != 256 {
+                    continue;
+                }
+                let mut p = [0u8; PACKET];
+                p[0] = 0x47;
+                p[1] = 64 | (pid >> 8) as u8;
+                p[2] = pid as u8;
+                p[3] = 48;
+                p[4] = 1;
+                p[5] = if n % 30 == 0 { 64 } else { 0 };
+                p[6..9].copy_from_slice(&[0, 0, 1]);
+                p[13] = 128;
+                p[14] = 5;
+                let pts = ((1u64 << 33) - HZ * 60 + n as u64 * 3000) % (1u64 << 33);
+                p[15..20].copy_from_slice(&[
+                    33 | ((pts >> 29) as u8 & 14),
+                    (pts >> 22) as u8,
+                    1 | ((pts >> 14) as u8 & 254),
+                    (pts >> 7) as u8,
+                    1 | ((pts << 1) as u8 & 254),
+                ]);
+                r.push(&p, 20, 30, &mut None).unwrap();
+            }
+            if n == 30000 {
+                saved = Some(r.snapshot(20));
+            }
+            assert!(r.chunks.len() <= 21);
+        }
+        let clip = r.snapshot(20);
+        assert_eq!(clip.preroll, 11 * 3000);
+        let first = |s: &Snapshot| pts(&s.blocks[0][376..]).unwrap() + s.preroll;
+        assert_eq!(first(&clip), (1800 - 60 - 20) * HZ + 33000);
+        assert_eq!(first(&saved.unwrap()), (1000 - 60 - 20) * HZ + 3000);
+    }
+    #[test]
+    #[ignore = "real-time synthetic replay, NVENC"]
+    fn two_clips() {
+        let mut c = Config::load(&Prefs::load());
+        c.ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
+        c.folder = std::env::current_dir().unwrap().join("target/qa/rolling");
+        c.pattern = true;
+        c.seconds = 20;
+        c.fps = 30;
+        c.rate = 6;
+        c.hd = true;
+        c.game = true;
+        c.pid = Some(std::process::id());
+        let job = start(c, false, true);
+        let mut count = 0;
+        loop {
+            match job.rx.recv_timeout(Duration::from_secs(12)).unwrap() {
+                Event::Buffer(n, t) if t == 26 || t == 51 => {
+                    assert_eq!(n, 20);
+                    thread::sleep(Duration::from_millis(370));
+                    job.tx.send(Action::Clip).unwrap();
+                    println!("clip at {t}.37");
+                }
+                Event::Saved(path) => {
+                    println!("{}", path.display());
+                    count += 1;
+                    if count == 2 {
+                        job.tx.send(Action::Exit).unwrap();
+                    }
+                }
+                Event::Fail(e) => panic!("{e}"),
+                Event::Buffer(_, n) if n > 60 => panic!("timeout"),
+                Event::Stopped => break,
+                _ => {}
+            }
+        }
+        job.handle.join().unwrap();
+        assert_eq!(count, 2);
+    }
+}

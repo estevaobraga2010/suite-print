@@ -1,0 +1,1054 @@
+#![windows_subsystem = "windows"]
+use std::{
+    cell::RefCell,
+    fs,
+    mem::{size_of, zeroed},
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+    rc::Rc,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::{Dwm::*, Gdi::*, GdiPlus as gp},
+    System::{LibraryLoader::*, SystemInformation::*, Threading::*},
+    UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+};
+mod bindings;
+use bindings::*;
+mod capture;
+mod editor;
+mod record;
+mod strings;
+mod surface;
+use editor::*;
+use surface::*;
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+mod platform;
+use platform::*;
+mod studio;
+mod ui;
+use studio::*;
+use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+
+#[derive(PartialEq, Eq, Copy, Clone)]
+enum Mode {
+    Settings,
+    Selection,
+    Editor,
+}
+const SWATCHES: [u32; 6] = [0xff515f, 0xffbd43, 0x77ebc9, 0x65baff, 0xba92ff, 0xffffff];
+struct App {
+    studio: Studio,
+    back: Option<Surface>,
+    hwnd: HWND,
+    cfg: Prefs,
+    mode: Mode,
+    scale: f64,
+    size: P,
+    mouse: P,
+    hits: Vec<(usize, R)>,
+    status: String,
+    error: bool,
+    notice: String,
+    mods: u32,
+    key: u32,
+    hot: i32,
+    restore: bool,
+    single: bool,
+    delayed_shortcut: bool,
+    waiting: bool,
+    shot: Option<Surface>,
+    anchor: Option<P>,
+    doc: Option<Doc>,
+    pan: Option<(P, P)>,
+    input: HWND,
+    input_font: HFONT,
+    text_at: P,
+    taskbar: u32,
+}
+impl App {
+    unsafe fn new(hwnd: HWND) -> Self {
+        let cfg = Prefs::load();
+        let mut a = Self {
+            studio: Studio::new(&cfg),
+            hwnd,
+            back: None,
+            mods: cfg.mods,
+            key: cfg.key,
+            cfg,
+            mode: Mode::Settings,
+            scale: 1.,
+            size: (0, 0),
+            mouse: (-1, -1),
+            hits: vec![],
+            status: String::new(),
+            notice: String::new(),
+            error: false,
+            hot: 0,
+            restore: false,
+            single: false,
+            delayed_shortcut: false,
+            waiting: false,
+            shot: None,
+            anchor: None,
+            doc: None,
+            pan: None,
+            input: null_mut(),
+            input_font: null_mut(),
+            text_at: (0, 0),
+            taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+        };
+        if !hwnd.is_null() {
+            a.apply(false);
+            a.studio.hot.register(hwnd);
+        }
+        a
+    }
+    unsafe fn apply(&mut self, save: bool) {
+        self.error = true;
+        if self.mods == 0 && (65..=90).contains(&self.key) {
+            self.status = self.cfg.s(8).into();
+            return;
+        }
+        if save
+            && self
+                .studio
+                .hot
+                .values
+                .iter()
+                .any(|b| (b.mods, b.key) == (self.mods, self.key))
+        {
+            self.status = self.cfg.s(9).into();
+            return;
+        }
+        if self.hot == 0 || self.mods != self.cfg.mods || self.key != self.cfg.key {
+            let next = if self.hot == 1 { 2 } else { 1 };
+            if RegisterHotKey(self.hwnd, next, self.mods | MOD_NOREPEAT, self.key) == 0 {
+                self.status = self.cfg.s(9).into();
+                if self.hot != 0 {
+                    self.status +=
+                        &format!(" {}{}", self.cfg.s(11), combo(self.cfg.mods, self.cfg.key))
+                }
+                return;
+            }
+            if self.hot != 0 {
+                UnregisterHotKey(self.hwnd, self.hot);
+            }
+            self.hot = next;
+            self.cfg.mods = self.mods;
+            self.cfg.key = self.key;
+        }
+        self.status = format!(
+            "{}{}",
+            self.cfg.s(if save { 10 } else { 11 }),
+            combo(self.mods, self.key)
+        );
+        self.error = false;
+        if save {
+            self.persist("atalho.txt", &format!("{},{}", self.mods, self.key));
+        }
+    }
+    fn persist(&mut self, name: &str, v: &str) {
+        if let Err(e) = self.cfg.write(name, v) {
+            self.status = format!("{}{e}", self.cfg.s(13));
+            self.error = true;
+        }
+    }
+    fn unit(&self, x: i32) -> i32 {
+        (self.scale * x as f64).round() as i32
+    }
+    fn area(&self) -> R {
+        R(
+            12,
+            self.unit(118) + 12,
+            (self.size.0 - 24).max(1),
+            (self.size.1 - self.unit(155) - 24).max(1),
+        )
+    }
+    fn selection(&self) -> R {
+        self.anchor
+            .map(|a| {
+                R::between(
+                    a,
+                    (
+                        self.mouse.0.clamp(0, self.size.0),
+                        self.mouse.1.clamp(0, self.size.1),
+                    ),
+                )
+            })
+            .unwrap_or_default()
+    }
+    fn hit(&self, p: P) -> usize {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(_, r)| r.inside(p))
+            .map_or(0, |item| item.0)
+    }
+    unsafe fn redraw(&self) {
+        InvalidateRect(self.hwnd, null(), 0);
+    }
+    unsafe fn layout(&mut self, b: R) {
+        let hwnd = self.hwnd;
+        let selecting = self.mode == Mode::Selection;
+        let editing = self.mode == Mode::Editor;
+        let style = if selecting {
+            WS_POPUP
+        } else {
+            WS_CAPTION
+                | WS_SYSMENU
+                | WS_MINIMIZEBOX
+                | WS_CLIPCHILDREN
+                | if editing {
+                    WS_MAXIMIZEBOX | WS_THICKFRAME
+                } else {
+                    0
+                }
+        };
+        if IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_STYLE,
+            (style
+                | if IsWindowVisible(hwnd) != 0 {
+                    WS_VISIBLE
+                } else {
+                    0
+                }) as _,
+        );
+        let mut bounds = b;
+        let dpi = GetDpiForSystem() as f64 / 96.;
+        self.scale = dpi
+            .min((b.2 - 36) as f64 / if editing { 900. } else { 994. })
+            .min((b.3 - 88) as f64 / if editing { 500. } else { 660. })
+            .max(0.5);
+        if !selecting {
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as _;
+            GetMonitorInfoW(MonitorFromRect(&b.win(), MONITOR_DEFAULTTONEAREST), &mut mi);
+            let work = rect(mi.rcWork);
+            let (cw, ch) = if editing {
+                (
+                    self.unit(1160).min(work.2 - 64),
+                    self.unit(790).min(work.3 - 88),
+                )
+            } else {
+                (self.unit(994), self.unit(660))
+            };
+            let mut rc = R(0, 0, cw, ch).win();
+            AdjustWindowRectEx(&mut rc, style, 0, 0);
+            let r = rect(rc);
+            bounds = R(
+                work.0 + (work.2 - r.2) / 2,
+                work.1 + (work.3 - r.3) / 2,
+                r.2,
+                r.3,
+            );
+        }
+        SetWindowTextW(
+            hwnd,
+            wide(&if editing {
+                format!("Suite Print   /   {}", self.cfg.s(18))
+            } else {
+                "Suite Print".into()
+            })
+            .as_ptr(),
+        );
+        let corner = if selecting { 1i32 } else { 2 };
+        DwmSetWindowAttribute(hwnd, 33, (&corner as *const i32).cast(), 4);
+        SetWindowPos(
+            hwnd,
+            if selecting {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            bounds.0,
+            bounds.1,
+            bounds.2,
+            bounds.3,
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        );
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+        self.measure();
+        self.redraw();
+        if selecting {
+            PostMessageW(hwnd, WM_APP + 3, 0, 0);
+        }
+    }
+    unsafe fn measure(&mut self) {
+        let mut rc = zeroed();
+        GetClientRect(self.hwnd, &mut rc);
+        self.size = (rc.right, rc.bottom);
+        if self.mode == Mode::Editor {
+            self.scale = (GetDpiForSystem() as f64 / 96.)
+                .min(self.size.0 as f64 / 890.)
+                .min(self.size.1 as f64 / 390.)
+                .max(0.45);
+            if !self.input.is_null() {
+                MoveWindow(
+                    self.input,
+                    self.size.0 / 2 - self.unit(222),
+                    self.size.1 / 2 - self.unit(78),
+                    self.unit(444),
+                    self.unit(132),
+                    1,
+                );
+            }
+        }
+    }
+    unsafe fn settings(&mut self) {
+        self.mode = Mode::Settings;
+        self.layout(capture::monitor(self.hwnd));
+    }
+    unsafe fn request(&mut self, manual: bool) {
+        if self.mode != Mode::Settings || self.waiting {
+            return;
+        }
+        self.restore = IsWindowVisible(self.hwnd) != 0;
+        if manual || self.cfg.delay != 0 {
+            if manual || !self.cfg.quick {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.waiting = true;
+            self.delayed_shortcut = !manual;
+            SetTimer(self.hwnd, 11, (self.cfg.delay * 1000).max(190), None);
+        } else {
+            self.grab(true)
+        }
+    }
+    unsafe fn grab(&mut self, shortcut: bool) {
+        if shortcut && self.cfg.delay != 0 && GetForegroundWindow() == self.hwnd {
+            ShowWindow(self.hwnd, SW_HIDE);
+        }
+        let fg = GetForegroundWindow();
+        let m = capture::monitor(fg);
+        self.single = capture::game(fg, m);
+        let b = if self.single { m } else { capture::desktop() };
+        // Never change visibility/focus until the game frame is in our own bitmap.
+        let Some(shot) = capture::grab(fg, b, self.single) else {
+            self.status = format!(
+                "{}{}",
+                self.cfg.s(14),
+                if self.single {
+                    self.cfg.s(47).to_string()
+                } else {
+                    std::io::Error::last_os_error().to_string()
+                }
+            );
+            self.error = true;
+            tray(self.hwnd, NIM_MODIFY, &self.status);
+            if self.restore && IsWindowVisible(self.hwnd) == 0 {
+                self.settings()
+            }
+            return;
+        };
+        if self.single && shortcut && self.cfg.quick {
+            let path = self.cfg.shots.join(self.cfg.name());
+            let ok =
+                fs::create_dir_all(&self.cfg.shots).is_ok() && !path.exists() && shot.save(&path);
+            self.status = format!("{}{}", self.cfg.s(if ok { 44 } else { 45 }), path.display());
+            self.error = !ok;
+            tray(self.hwnd, NIM_MODIFY, &self.status);
+            return;
+        }
+        self.shot = Some(shot);
+        self.mode = Mode::Selection;
+        self.anchor = None;
+        self.mouse = (b.2 / 2, b.3 / 2);
+        self.layout(b);
+    }
+    unsafe fn fit(&mut self) {
+        if self.mode != Mode::Selection {
+            return;
+        }
+        let b = if self.single {
+            capture::monitor(self.hwnd)
+        } else {
+            capture::desktop()
+        };
+        let mut rc = zeroed();
+        GetWindowRect(self.hwnd, &mut rc);
+        if b != rect(rc) && b.2 > 0 && b.3 > 0 {
+            self.anchor = None;
+            ReleaseCapture();
+            SetWindowPos(self.hwnd, HWND_TOPMOST, b.0, b.1, b.2, b.3, SWP_SHOWWINDOW);
+            self.measure();
+            self.redraw();
+        }
+    }
+    unsafe fn crop(&mut self, area: R) {
+        if area.2 < 2 || area.3 < 2 {
+            return;
+        }
+        let Some(shot) = self.shot.as_ref() else {
+            return;
+        };
+        let r = area.source(R(0, 0, self.size.0, self.size.1), shot.w, shot.h);
+        let Some(doc) = shot.crop(r).and_then(|s| Doc::new(s)) else {
+            self.warn(self.cfg.s(14));
+            return;
+        };
+        let loc = POINT {
+            x: area.0 + area.2 / 2,
+            y: area.1 + area.3 / 2,
+        };
+        let mut pt = loc;
+        ClientToScreen(self.hwnd, &mut pt);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as _;
+        GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi);
+        self.shot = None;
+        self.doc = Some(doc);
+        self.mode = Mode::Editor;
+        self.notice.clear();
+        self.layout(rect(mi.rcMonitor));
+    }
+    unsafe fn warn(&self, msg: &str) {
+        MessageBoxW(
+            self.hwnd,
+            wide(msg).as_ptr(),
+            wide("Suite Print").as_ptr(),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+    unsafe fn close(&mut self) {
+        if !self.input.is_null() {
+            self.end_text(false);
+            return;
+        }
+        if self.doc.as_ref().is_some_and(|d| d.dirty)
+            && MessageBoxW(
+                self.hwnd,
+                wide(self.cfg.s(46)).as_ptr(),
+                wide("Suite Print").as_ptr(),
+                MB_YESNO | MB_ICONQUESTION,
+            ) != IDYES
+        {
+            return;
+        }
+        let show = self.mode != Mode::Settings && self.restore;
+        if self.anchor.is_some() || self.pan.is_some() {
+            ReleaseCapture();
+        }
+        self.shot = None;
+        self.back = None;
+        self.doc = None;
+        self.anchor = None;
+        self.pan = None;
+        self.mode = Mode::Settings;
+        ShowWindow(self.hwnd, SW_HIDE);
+        if show {
+            self.settings()
+        }
+    }
+    unsafe fn begin_text(&mut self, p: P) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let value = d.selected.map_or("", |i| d.layers[i].caption.as_str());
+        self.text_at = p;
+        self.input = CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            wide("EDIT").as_ptr(),
+            wide(value).as_ptr(),
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_VSCROLL
+                | ES_MULTILINE as u32
+                | ES_AUTOVSCROLL as u32
+                | ES_WANTRETURN as u32,
+            0,
+            0,
+            10,
+            10,
+            self.hwnd,
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        self.input_font = CreateFontW(
+            -self.unit(18),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            wide("Segoe UI").as_ptr(),
+        );
+        SendMessageW(self.input, WM_SETFONT, self.input_font as usize, 1);
+        self.measure();
+        SetFocus(self.input);
+    }
+    unsafe fn end_text(&mut self, apply: bool) {
+        if self.input.is_null() {
+            return;
+        }
+        let mut text = vec![0; GetWindowTextLengthW(self.input) as usize + 1];
+        GetWindowTextW(self.input, text.as_mut_ptr(), text.len() as i32);
+        DestroyWindow(self.input);
+        self.input = null_mut();
+        DeleteObject(self.input_font);
+        self.input_font = null_mut();
+        SetFocus(self.hwnd);
+        let value = from_buf(&text);
+        if apply && !value.trim().is_empty() {
+            let d = self.doc.as_mut().unwrap();
+            d.checkpoint();
+            let mut m = d.mark(self.text_at);
+            m.caption = value;
+            if let Some(i) = d.selected {
+                m.points = d.layers[i].points.clone();
+                d.layers[i] = Rc::new(m);
+            } else {
+                d.selected = Some(d.layers.len());
+                d.layers.push(Rc::new(m));
+            }
+            d.render();
+        }
+        self.redraw();
+    }
+
+    unsafe fn action(&mut self, id: usize) {
+        let hwnd = self.hwnd;
+        let mut pt = zeroed();
+        GetCursorPos(&mut pt);
+        let p = (pt.x, pt.y);
+        if self.mode == Mode::Settings {
+            match id {
+                EDIT_KEY..=EDIT_LAST => self.studio.hot.begin(id - EDIT_KEY),
+                KEY_CTRL..=KEY_SAVE => {
+                    self.edit_key(id, p);
+                    return;
+                }
+                REC..=MORE => self.studio.invoke(id, hwnd, p, &self.cfg, false),
+                1 | 2 | 4 => self.mods ^= id as u32,
+                8 => {
+                    let items: Vec<_> = keys()
+                        .into_iter()
+                        .map(|k| (k as usize, key_name(k)))
+                        .collect();
+                    let k = menu(hwnd, p, &items, self.key as usize);
+                    if k != 0 {
+                        self.key = k as u32;
+                    }
+                }
+                9 => self.apply(true),
+                10 => {
+                    let items: Vec<_> = [0, 3, 5, 10]
+                        .into_iter()
+                        .map(|n| {
+                            (
+                                n + 1,
+                                if n == 0 {
+                                    self.cfg.s(61).into()
+                                } else {
+                                    format!("{n} s")
+                                },
+                            )
+                        })
+                        .collect();
+                    let n = menu(hwnd, p, &items, self.cfg.delay as usize + 1);
+                    if n != 0 {
+                        self.cfg.delay = (n - 1) as u32;
+                        self.persist("delay.txt", &self.cfg.delay.to_string());
+                    }
+                }
+                11 => {
+                    self.cfg.quick = !self.cfg.quick;
+                    self.persist("quick-save.txt", if self.cfg.quick { "1" } else { "" });
+                }
+                12 => {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+                13 => self.request(true),
+                49 => {
+                    if let Err(e) = fs::create_dir_all(&self.cfg.shots) {
+                        self.warn(&e.to_string());
+                    } else {
+                        ShellExecuteW(
+                            hwnd,
+                            wide("open").as_ptr(),
+                            wide(&self.cfg.shots.to_string_lossy()).as_ptr(),
+                            null(),
+                            null(),
+                            SW_SHOWNORMAL,
+                        );
+                    }
+                }
+                _ => {}
+            }
+            self.redraw();
+            return;
+        }
+        if !self.input.is_null() {
+            match id {
+                39 | 40 => self.end_text(id == 40),
+                35 => {
+                    let d = self.doc.as_mut().unwrap();
+                    if let Some(f) = font(hwnd, d.font) {
+                        d.font = f
+                    }
+                    SetFocus(self.input);
+                }
+                _ => {}
+            }
+            return;
+        }
+        let Some(d) = self.doc.as_mut() else { return };
+        self.notice.clear();
+        match id {
+            20..=24 => d.set([Tool::Pen, Tool::Arrow, Tool::Box, Tool::Mask, Tool::Text][id - 20]),
+            25 => {
+                if let Some(p) = file(hwnd, &self.cfg, false) {
+                    if let Some(im) = Image::open(&p) {
+                        d.set(Tool::Image);
+                        d.image = Some(Rc::new(im));
+                    } else {
+                        self.notice = format!("{}{}", self.cfg.s(35), p.display());
+                    }
+                }
+            }
+            26 => {
+                let ok = d.composed.copy(hwnd);
+                self.notice = self.cfg.s(if ok { 54 } else { 63 }).into();
+            }
+            27 => {
+                if let Some(p) = file(hwnd, &self.cfg, true) {
+                    let ok = d.composed.save(&p);
+                    if ok {
+                        d.dirty = false
+                    }
+                    self.notice =
+                        format!("{}{}", self.cfg.s(if ok { 44 } else { 45 }), p.display());
+                    if !ok {
+                        self.warn(&self.notice);
+                    }
+                }
+            }
+            28 | 29 => d.history(id == 29),
+            30 | 70..=75 => {
+                if let Some(c) = if id == 30 {
+                    color(hwnd, d.ink)
+                } else {
+                    Some(SWATCHES[id - 70])
+                } {
+                    d.ink = c;
+                    if let Some(i) = d.selected {
+                        d.checkpoint();
+                        Rc::make_mut(&mut d.layers[i]).ink = c;
+                        d.render();
+                    }
+                }
+            }
+            31 => {
+                let items: Vec<_> = (24..28).map(|n| (n, self.cfg.s(n).to_string())).collect();
+                let k = menu(hwnd, p, &items, d.style + 24);
+                if k != 0 {
+                    d.style = k - 24;
+                }
+            }
+            32 => d.width = (d.width - 1).max(1),
+            33 => {
+                let items: Vec<_> = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 30, 40, 50, 70, 100]
+                    .into_iter()
+                    .map(|n| (n, format!("{n} px")))
+                    .collect();
+                let k = menu(hwnd, p, &items, d.width as usize);
+                if k != 0 {
+                    d.width = k as i32;
+                }
+            }
+            34 => d.width = (d.width + 1).min(100),
+            35 => {
+                if let Some(f) = font(hwnd, d.font) {
+                    d.font = f;
+                    if let Some(i) = d.selected {
+                        d.checkpoint();
+                        Rc::make_mut(&mut d.layers[i]).font = f;
+                        d.render();
+                    }
+                }
+            }
+            36 => d.zoom = (d.zoom / 1.25).max(0.25),
+            37 => {
+                d.zoom = 1.;
+                d.pan = (0, 0);
+            }
+            38 => d.zoom = (d.zoom * 1.25).min(8.),
+            _ => {}
+        }
+        self.redraw();
+    }
+    unsafe fn mouse_event(&mut self, msg: u32, p: P) {
+        let prev = self.hit(self.mouse);
+        self.mouse = p;
+        if self.mode == Mode::Selection {
+            match msg {
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                    self.anchor = Some(p);
+                    SetCapture(self.hwnd);
+                }
+                WM_LBUTTONUP => {
+                    let r = self.selection();
+                    self.anchor = None;
+                    ReleaseCapture();
+                    self.crop(r);
+                }
+                WM_RBUTTONDOWN => self.close(),
+                WM_MOUSEMOVE if self.anchor.is_none() => return,
+                _ => {}
+            }
+            self.redraw();
+            return;
+        }
+        let hit = self.hit(p);
+        let area = self.area();
+        if msg == WM_MOUSEMOVE && prev != hit {
+            self.redraw();
+        }
+        if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
+            if hit != 0 {
+                self.action(hit);
+                return;
+            }
+            if !self.input.is_null() {
+                return;
+            }
+        }
+        if self.mode != Mode::Editor || !self.input.is_null() {
+            return;
+        }
+        let d = self.doc.as_mut().unwrap();
+        let v = d.view(area);
+        let pixel = d.pixel(p, v);
+        match msg {
+            WM_RBUTTONDOWN if area.inside(p) => {
+                self.pan = Some((p, d.pan));
+                SetCapture(self.hwnd);
+            }
+            WM_RBUTTONUP => {
+                self.pan = None;
+                ReleaseCapture();
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if v.inside(p) && area.inside(p) => {
+                self.notice.clear();
+                if msg == WM_LBUTTONDBLCLK && d.tool == Tool::Text && d.selected.is_some() {
+                    self.begin_text(pixel);
+                } else if d.start(pixel) {
+                    self.begin_text(pixel);
+                } else if d.drag.is_some() {
+                    SetCapture(self.hwnd);
+                }
+            }
+            WM_MOUSEMOVE => {
+                if let Some((a, old)) = self.pan {
+                    d.pan = (old.0 + p.0 - a.0, old.1 + p.1 - a.1);
+                } else if d.drag.is_some() {
+                    d.motion(pixel)
+                } else {
+                    return;
+                }
+            }
+            WM_LBUTTONUP => {
+                if d.drag.is_some() {
+                    d.motion(pixel);
+                    d.finish();
+                    ReleaseCapture();
+                }
+            }
+            _ => return,
+        }
+        self.redraw();
+    }
+    unsafe fn keyboard(&mut self, key: usize) {
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        if !self.input.is_null() {
+            if key == 27 || ctrl && key == 13 {
+                self.end_text(key != 27)
+            }
+            return;
+        }
+        if key == 27 {
+            if self.doc.as_ref().is_some_and(|d| d.tool == Tool::Image) {
+                self.doc.as_mut().unwrap().set(Tool::Pen);
+                self.redraw();
+            } else {
+                self.close()
+            }
+        } else if self.mode == Mode::Selection && key == 32 {
+            self.crop(R(0, 0, self.size.0, self.size.1));
+        } else if self.mode == Mode::Editor {
+            if ctrl {
+                match key {
+                    83 => self.action(27),
+                    67 => self.action(26),
+                    90 => self.action(28),
+                    89 => self.action(29),
+                    48 => self.action(37),
+                    _ => {}
+                }
+            } else if key == 46 {
+                self.doc.as_mut().unwrap().remove();
+                self.redraw();
+            }
+        }
+    }
+    unsafe fn event(&mut self, msg: u32, w: usize, l: isize) -> Option<isize> {
+        let hwnd = self.hwnd;
+        match msg {
+            WM_PAINT => {
+                let mut ps = zeroed();
+                let dc = BeginPaint(hwnd, &mut ps);
+                ui::paint(self, dc);
+                EndPaint(hwnd, &ps);
+            }
+            WM_CLOSE if self.studio.hot.draft.is_some() => self.edit_key(KEY_CANCEL, (0, 0)),
+            WM_CLOSE => self.close(),
+            WM_SIZE => {
+                if w == SIZE_MINIMIZED as usize && self.mode == Mode::Settings {
+                    self.studio.hot.draft = None;
+                    ShowWindow(hwnd, SW_HIDE);
+                } else if w != SIZE_MINIMIZED as usize {
+                    self.measure();
+                    self.redraw();
+                }
+            }
+            WM_GETMINMAXINFO if self.mode == Mode::Editor => {
+                let limits = &mut *(l as *mut MINMAXINFO);
+                limits.ptMinTrackSize = POINT { x: 700, y: 450 };
+            }
+            WM_DISPLAYCHANGE => {
+                PostMessageW(hwnd, WM_APP + 3, 0, 0);
+            }
+            n if n == WM_APP + 3 => self.fit(),
+            n if n == self.taskbar => tray(hwnd, NIM_ADD, ""),
+            WM_KEYDOWN | WM_SYSKEYDOWN
+                if self.studio.hot.draft.is_some()
+                    && !(msg == WM_SYSKEYDOWN && w == VK_F4 as usize) =>
+            {
+                if l & (1 << 30) == 0 {
+                    self.capture_key(msg, w, l);
+                }
+            }
+            WM_HOTKEY if self.studio.hot.draft.is_some() && GetForegroundWindow() == hwnd => {
+                self.capture_key(msg, w, l)
+            }
+            WM_HOTKEY if self.studio.hot.action(w).is_some() => {
+                let action = self.studio.hot.action(w).unwrap();
+                self.studio.invoke(action, hwnd, (0, 0), &self.cfg, true);
+                if self.mode == Mode::Settings {
+                    self.redraw();
+                }
+            }
+            WM_TIMER if w == POLL => {
+                self.studio.poll(hwnd);
+                if self.mode == Mode::Settings && IsWindowVisible(hwnd) != 0 {
+                    self.redraw();
+                }
+            }
+            WM_HOTKEY if self.hot != 0 && w == self.hot as usize => {
+                self.studio.hot.draft = None;
+                self.request(false)
+            }
+            WM_TIMER if w == 11 => {
+                KillTimer(hwnd, 11);
+                self.waiting = false;
+                self.grab(self.delayed_shortcut);
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN
+            | WM_RBUTTONUP => self.mouse_event(msg, (l as i16 as i32, (l >> 16) as i16 as i32)),
+            WM_CAPTURECHANGED => {
+                self.pan = None;
+                if let Some(d) = self.doc.as_mut() {
+                    d.finish();
+                }
+            }
+            WM_MOUSEWHEEL if self.mode == Mode::Editor => {
+                self.action(if (w >> 16) as i16 > 0 { 38 } else { 36 })
+            }
+            WM_KEYDOWN => self.keyboard(w),
+            WM_SETCURSOR if (l & 0xffff) == HTCLIENT as isize => {
+                let cursor = if self.mode == Mode::Selection {
+                    IDC_CROSS
+                } else if self.hit(self.mouse) > 0 {
+                    IDC_HAND
+                } else if self.mode == Mode::Editor && self.input.is_null() {
+                    IDC_CROSS
+                } else {
+                    IDC_ARROW
+                };
+                SetCursor(LoadCursorW(null_mut(), cursor));
+                return Some(1);
+            }
+            WAKE => {
+                if self.mode == Mode::Settings && !self.waiting {
+                    self.settings()
+                } else {
+                    SetForegroundWindow(hwnd);
+                }
+            }
+            TRAY if self.mode == Mode::Settings && !self.waiting => match l as u32 {
+                WM_LBUTTONDBLCLK => self.settings(),
+                WM_RBUTTONUP => {
+                    self.studio.hot.draft = None;
+                    self.redraw();
+                    let mut pt = zeroed();
+                    GetCursorPos(&mut pt);
+                    let items: Vec<_> = [REC, REPLAY, CLIP, FOLDER, 4, 49, 6, 7]
+                        .into_iter()
+                        .map(|i| {
+                            (
+                                i,
+                                if i >= REC {
+                                    self.studio.title(i).to_string()
+                                } else {
+                                    self.cfg.s(i).to_string()
+                                },
+                            )
+                        })
+                        .collect();
+                    let menu_choice = menu(hwnd, (pt.x, pt.y), &items, 0);
+                    match menu_choice {
+                        REC..=FOLDER => self.action(menu_choice),
+                        4 => self.request(true),
+                        49 => self.action(49),
+                        6 => self.settings(),
+                        7 => self.studio.quit(),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            },
+            _ => return None,
+        }
+        Some(0)
+    }
+}
+thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
+    if msg == WM_ERASEBKGND {
+        return 1;
+    }
+    let result = APP.with(|cell| {
+        cell.try_borrow_mut()
+            .ok()
+            .and_then(|mut a| a.as_mut()?.event(msg, w, l))
+    });
+    if let Some(r) = result {
+        return r;
+    }
+    // Native modal dialogs dispatch nested messages; never reborrow the editor.
+    if msg == WM_CLOSE {
+        return 0;
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}
+fn main() {
+    unsafe {
+        SetProcessDPIAware();
+        let mut token = 0;
+        let init = gp::GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..zeroed()
+        };
+        if gp::GdiplusStartup(&mut token, &init, null_mut()) != 0 {
+            return;
+        }
+        let class = wide("SuitePrint.Native.2");
+        let event = CreateEventW(
+            null(),
+            0,
+            0,
+            wide("Local\\ScreenShotGlass.Open.6FD09C43").as_ptr(),
+        );
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let prev = FindWindowW(class.as_ptr(), null());
+            if !prev.is_null() {
+                PostMessageW(prev, WAKE, 0, 0);
+            } else {
+                SetEvent(event);
+                MessageBoxW(
+                    null_mut(),
+                    wide(Prefs::load().s(68)).as_ptr(),
+                    wide("Suite Print").as_ptr(),
+                    MB_OK,
+                );
+            }
+            return;
+        }
+        let instance = GetModuleHandleW(null());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            style: CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW,
+            hInstance: instance,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: class.as_ptr(),
+            hIcon: app_icon(),
+            ..zeroed()
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide("Suite Print").as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            994,
+            660,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hwnd.is_null() {
+            return;
+        }
+        DwmSetWindowAttribute(hwnd, 20, (&1i32 as *const i32).cast(), 4);
+        let mut app = App::new(hwnd);
+        tray(hwnd, NIM_ADD, "");
+        app.settings();
+        APP.with(|a| *a.borrow_mut() = Some(app));
+        InvalidateRect(hwnd, null(), 0);
+        let mut msg = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.hwnd != hwnd
+                && msg.message == WM_KEYDOWN
+                && (msg.wParam == 27 || msg.wParam == 13 && GetKeyState(VK_CONTROL as _) < 0)
+            {
+                PostMessageW(hwnd, WM_KEYDOWN, msg.wParam, 0);
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        APP.with(|a| {
+            if let Some(mut app) = a.borrow_mut().take() {
+                if let Some(job) = app.studio.running.take() {
+                    let _ = job.tx.send(record::Action::Exit);
+                    let _ = job.handle.join();
+                }
+                app.studio.hot.release(hwnd);
+                UnregisterHotKey(hwnd, app.hot);
+            }
+        });
+        tray(hwnd, NIM_DELETE, "");
+        DestroyWindow(hwnd);
+        CloseHandle(event);
+        gp::GdiplusShutdown(token);
+    }
+}
+
+#[cfg(test)]
+mod tests;

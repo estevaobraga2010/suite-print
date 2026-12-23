@@ -1,0 +1,12 @@
+Suite Print 2.1 uses FFmpeg as a separate executable for video capture, encoding and remuxing.
+FFmpeg is copyright the FFmpeg developers. This build is distributed under LGPL version 3.
+The application does not link to FFmpeg libraries. See LICENSE.txt. The executable in this directory can be replaced with a compatible LGPL build.
+Build: FFmpeg N-129999-g28c10b376f-20261215, Windows x86-64, BtbN / FFmpeg-Builds (win64-lgpl)
+SHA256 ffmpeg.exe: BAB30325BFFFE4FE1C743B105B5B1F01C073C97C85186863AA2B462C8F3FB2E0
+Upstream: https://ffmpeg.org/
+Source: https://github.com/FFmpeg/FFmpeg/tree/28c10b376f
+Build scripts and third-party dependencies: https://github.com/FFmpeg-Builds/FFmpeg-Builds
+Build configuration: ffmpeg.exe -buildconf
+License: https://www.gnu.org/licenses/lgpl-3.0.html
+GNU GPL version 3: https://www.gnu.org/licenses/gpl-3.0.html
+

@@ -1,0 +1,526 @@
+use super::*;
+use record::{Action, Config, Event, Job};
+use std::time::Instant;
+pub const REC: usize = 101;
+pub const REPLAY: usize = 102;
+pub const CLIP: usize = 103;
+pub const FOLDER: usize = 104;
+pub const GAME: usize = 105;
+pub const AUDIO: usize = 106;
+pub const SIZE: usize = 107;
+pub const FPS: usize = 108;
+pub const RATE: usize = 109;
+pub const LENGTH: usize = 110;
+pub const LESS: usize = 111;
+pub const MORE: usize = 112;
+pub const POLL: usize = 48;
+pub struct Studio {
+    pub cfg: Config,
+    pub running: Option<Job>,
+    pub rec: bool,
+    pub replay: bool,
+    pub ready: bool,
+    pub stopping: bool,
+    pub buffered: u32,
+    pub elapsed: u32,
+    pub note: String,
+    pub bad: bool,
+    pub hot: VideoKeys,
+    pub start: Instant,
+    pub target: Option<(u32, String)>,
+    pub lang: usize,
+    pub exit: bool,
+}
+fn label(i: usize, lang: usize) -> &'static str {
+    const TEXT: &[[&str; 5]] = &[
+        ["Record", "Gravar", "Запись", "录制", "録画"],
+        [
+            "Stop recording",
+            "Parar gravação",
+            "Остановить",
+            "停止录制",
+            "録画停止",
+        ],
+        [
+            "Enable replay",
+            "Ativar replay",
+            "Включить повтор",
+            "开启回放",
+            "リプレイ開始",
+        ],
+        [
+            "Disable replay",
+            "Desligar replay",
+            "Стоп повтора",
+            "关闭回放",
+            "リプレイ停止",
+        ],
+        [
+            "Save clip",
+            "Salvar clipe",
+            "Сохранить клип",
+            "保存片段",
+            "クリップ保存",
+        ],
+        ["Videos", "Vídeos", "Видео", "视频", "動画"],
+        [
+            "Capture studio",
+            "Central de captura",
+            "Панель захвата",
+            "捕获中心",
+            "キャプチャ",
+        ],
+        [
+            "Video & replay",
+            "Gravação e replay",
+            "Запись и повтор",
+            "录制与回放",
+            "録画とリプレイ",
+        ],
+        [
+            "Audio source",
+            "Fonte de áudio",
+            "Источник звука",
+            "音频来源",
+            "音声",
+        ],
+        [
+            "Desktop",
+            "Desktop inteiro",
+            "Весь рабочий стол",
+            "桌面",
+            "デスクトップ",
+        ],
+        [
+            "Game only",
+            "Só o jogo",
+            "Только игра",
+            "仅游戏",
+            "ゲームのみ",
+        ],
+        [
+            "Foreground game",
+            "Jogo em foco",
+            "Активная игра",
+            "当前游戏",
+            "最前面のゲーム",
+        ],
+        [
+            "Clip length",
+            "Duração do clipe",
+            "Длина клипа",
+            "片段时长",
+            "クリップの長さ",
+        ],
+        ["Output", "Saída", "Выход", "输出", "出力"],
+        ["Ready", "Pronto", "Готово", "就绪", "準備完了"],
+        ["Starting…", "Iniciando…", "Запуск…", "正在启动", "起動中"],
+        [
+            "Finalizing…",
+            "Finalizando…",
+            "Завершение…",
+            "正在完成",
+            "保存中",
+        ],
+        ["Recording", "Gravando", "Запись", "正在录制", "録画中"],
+        [
+            "Enable replay before you play.",
+            "Ligue o replay antes da jogada.",
+            "Включите повтор до игры.",
+            "请提前开启回放。",
+            "プレイ前に有効にしてください。",
+        ],
+        [
+            "Select a game or start with the shortcut in-game.",
+            "Selecione o jogo ou use o atalho com ele em foco.",
+            "Выберите игру или запустите запись в игре.",
+            "请选择游戏或在游戏内按快捷键。",
+            "ゲームを選択するか、ゲーム内で開始してください。",
+        ],
+        [
+            "Stop recording and replay first.",
+            "Pare a gravação e o replay para alterar.",
+            "Сначала остановите запись и повтор.",
+            "先停止录制与回放。",
+            "先に録画とリプレイを停止してください。",
+        ],
+        [
+            "Saving clip…",
+            "Salvando clipe…",
+            "Сохранение…",
+            "保存中",
+            "保存中",
+        ],
+        ["Saved", "Salvo", "Сохранено", "已保存", "保存済み"],
+        [
+            "Shortcut unavailable",
+            "Atalho indisponível",
+            "Недоступно",
+            "快捷键不可用",
+            "使用できません",
+        ],
+        [
+            "Display 1  ·  Full frame, stretched to 16:9",
+            "Tela 1  ·  Imagem esticada para preencher 16:9",
+            "Экран 1  ·  Растянуть до 16:9",
+            "屏幕 1  ·  拉伸至 16:9",
+            "画面 1  ·  16:9 に拡大",
+        ],
+        [
+            "Select game",
+            "Selecionar jogo",
+            "Выбрать игру",
+            "选择游戏",
+            "ゲームを選択",
+        ],
+        [
+            "Screen capture",
+            "Captura de tela",
+            "Снимок экрана",
+            "截图",
+            "画面撮影",
+        ],
+        [
+            "Replay off",
+            "Replay desligado",
+            "Повтор выкл.",
+            "回放关闭",
+            "リプレイ停止中",
+        ],
+        [
+            "Desktop audio only. No microphone.",
+            "Som do dispositivo padrão, sem microfone.",
+            "Звук по умолчанию без микрофона.",
+            "默认输出，不含麦克风。",
+            "既定の出力、マイクなし。",
+        ],
+        [
+            "Audio locked to the selected app.",
+            "Áudio isolado do aplicativo escolhido.",
+            "Только звук выбранной игры.",
+            "仅所选程序声音。",
+            "選択したアプリの音声のみ。",
+        ],
+    ];
+    TEXT[i][lang]
+}
+pub fn process(pid: u32) -> Option<String> {
+    unsafe {
+        if pid == std::process::id() || pid == 0 {
+            return None;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = 1024;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n);
+        CloseHandle(h);
+        if ok == 0 {
+            return None;
+        }
+        let name = PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]))
+            .file_name()?
+            .to_string_lossy()
+            .into_owned();
+        if [
+            "explorer.exe",
+            "ShellExperienceHost.exe",
+            "SearchApp.exe",
+            "ApplicationFrameHost.exe",
+        ]
+        .iter()
+        .any(|x| x.eq_ignore_ascii_case(&name))
+        {
+            None
+        } else {
+            Some(name)
+        }
+    }
+}
+unsafe fn target(w: HWND) -> Option<(u32, String)> {
+    let mut pid = 0;
+    GetWindowThreadProcessId(w, &mut pid);
+    process(pid).map(|name| (pid, name))
+}
+unsafe extern "system" fn list(w: HWND, l: isize) -> i32 {
+    if IsWindowVisible(w) != 0 && GetWindowTextLengthW(w) > 0 && GetWindow(w, GW_OWNER).is_null() {
+        if let Some(pair) = target(w) {
+            let out = &mut *(l as *mut Vec<(u32, String)>);
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+    }
+    1
+}
+impl Studio {
+    pub fn new(p: &Prefs) -> Self {
+        Self {
+            cfg: Config::load(p),
+            running: None,
+            rec: false,
+            replay: false,
+            ready: false,
+            stopping: false,
+            buffered: 0,
+            elapsed: 0,
+            note: String::new(),
+            bad: false,
+            hot: VideoKeys::load(&p.dir),
+            start: Instant::now(),
+            target: None,
+            lang: p.lang,
+            exit: false,
+        }
+    }
+
+    pub fn s(&self, i: usize) -> &'static str {
+        label(i, self.lang)
+    }
+    pub fn shortcut(&self, i: usize) -> String {
+        let text = self.hot.values[i].text();
+        if self.hot.active(i) {
+            text
+        } else {
+            format!("!  {text}")
+        }
+    }
+    pub fn state(&self) -> String {
+        if self.stopping {
+            return self.s(16).into();
+        }
+        if self.running.is_some() && !self.ready {
+            return self.s(15).into();
+        }
+        let mut items = vec![];
+        if self.rec {
+            let secs = self.start.elapsed().as_secs();
+            items.push(format!("{}  {:02}:{:02}", self.s(17), secs / 60, secs % 60));
+        }
+        if self.replay {
+            if self.buffered >= self.cfg.seconds {
+                items.push(format!(
+                    "Replay ↻ {:02}:{:02}",
+                    self.elapsed / 60,
+                    self.elapsed % 60
+                ));
+            } else {
+                items.push(format!("Replay {} / {} s", self.buffered, self.cfg.seconds));
+            }
+        }
+        if items.is_empty() {
+            self.s(14).into()
+        } else {
+            items.join("    ·    ")
+        }
+    }
+    pub fn title(&self, id: usize) -> &'static str {
+        self.s(match id {
+            REC => self.rec as usize,
+            REPLAY => 2 + self.replay as usize,
+            CLIP => 4,
+            _ => 5,
+        })
+    }
+    unsafe fn tell(&mut self, h: HWND, text: String, bad: bool) {
+        self.bad = bad;
+        self.note = text;
+        self.icon(h, &self.note);
+    }
+    pub unsafe fn icon(&self, h: HWND, text: &str) {
+        video_tray(
+            h,
+            text,
+            &format!("Suite Print • {}", self.state()),
+            self.rec,
+            self.replay,
+        );
+    }
+    pub unsafe fn poll(&mut self, h: HWND) {
+        while let Some(evt) = self.running.as_ref().and_then(|job| job.rx.try_recv().ok()) {
+            match evt {
+                Event::Ready => {
+                    self.ready = true;
+                    self.tell(h, self.state(), false);
+                }
+                Event::Buffer(n, elapsed) => {
+                    if self.replay {
+                        self.buffered = n;
+                        self.elapsed = elapsed;
+                    }
+                }
+                Event::Saved(p) => self.tell(
+                    h,
+                    format!(
+                        "{} • {}",
+                        self.s(22),
+                        p.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    false,
+                ),
+                Event::Fail(e) => self.tell(h, e, true),
+                Event::Info(e) => self.tell(h, e, false),
+                Event::Stopped => {
+                    self.reset(h);
+                    return;
+                }
+            }
+        }
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|j| j.handle.is_finished())
+        {
+            self.reset(h);
+        }
+    }
+    unsafe fn reset(&mut self, h: HWND) {
+        if let Some(j) = self.running.take() {
+            let _ = j.handle.join();
+        }
+        self.rec = false;
+        self.replay = false;
+        self.stopping = false;
+        self.ready = false;
+        self.buffered = 0;
+        self.elapsed = 0;
+        KillTimer(h, POLL);
+        self.icon(h, "");
+        if self.exit {
+            PostQuitMessage(0);
+        }
+    }
+    pub unsafe fn quit(&mut self) {
+        if let Some(job) = &self.running {
+            self.exit = true;
+            self.stopping = true;
+            let _ = job.tx.send(Action::Exit);
+        } else {
+            PostQuitMessage(0);
+        }
+    }
+    pub unsafe fn invoke(&mut self, id: usize, h: HWND, p: P, prefs: &Prefs, hotkey: bool) {
+        if id == FOLDER {
+            if let Err(e) = fs::create_dir_all(&self.cfg.folder) {
+                self.tell(h, e.to_string(), true);
+                return;
+            }
+            ShellExecuteW(
+                h,
+                wide("open").as_ptr(),
+                wide(&self.cfg.folder.to_string_lossy()).as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+            return;
+        }
+        if self.stopping {
+            return;
+        }
+        if id == CLIP {
+            if !self.replay {
+                self.tell(h, self.s(18).into(), true);
+                return;
+            }
+            if let Some(j) = &self.running {
+                let _ = j.tx.send(Action::Clip);
+                self.note = self.s(21).into();
+            }
+            return;
+        }
+        if id == REC || id == REPLAY {
+            if self.running.is_none() {
+                self.cfg.pid = None;
+                if self.cfg.game {
+                    let choice = if let Some((pid, name)) = &self.target {
+                        process(*pid).filter(|n| n == name).map(|n| (*pid, n))
+                    } else if hotkey {
+                        target(GetForegroundWindow())
+                    } else {
+                        None
+                    };
+                    let Some((pid, _)) = choice else {
+                        self.tell(h, self.s(19).into(), true);
+                        return;
+                    };
+                    self.cfg.pid = Some(pid);
+                }
+            }
+            if id == REC {
+                self.rec = !self.rec;
+                if self.rec {
+                    self.start = Instant::now();
+                }
+            } else {
+                self.replay = !self.replay;
+                self.buffered = 0;
+                self.elapsed = 0;
+            }
+            self.note.clear();
+            self.bad = false;
+            if let Some(job) = &self.running {
+                let _ = job.tx.send(Action::Set(self.rec, self.replay));
+                self.stopping = !self.rec && !self.replay;
+                self.tell(h, self.state(), false);
+            } else {
+                self.running = Some(record::start(self.cfg.clone(), self.rec, self.replay));
+                SetTimer(h, POLL, 300, None);
+                self.icon(h, "");
+            }
+            return;
+        }
+        if self.running.is_some() {
+            self.tell(h, self.s(20).into(), true);
+            return;
+        }
+        self.note.clear();
+        self.bad = false;
+        match id {
+            GAME => {
+                let mut candidates: Vec<(u32, String)> = Vec::new();
+                EnumWindows(
+                    Some(list),
+                    (&mut candidates as *mut Vec<(u32, String)>) as isize,
+                );
+                candidates.sort_by(|a, b| a.1.cmp(&b.1));
+                let mut items = vec![(1, self.s(11).to_string())];
+                for (pid, name) in candidates.iter().take(52) {
+                    items.push((*pid as usize, format!("{name}   ·   {pid}")));
+                }
+                let chosen = menu(
+                    h,
+                    p,
+                    &items,
+                    self.target.as_ref().map_or(1, |t| t.0 as usize),
+                );
+                if chosen != 0 {
+                    self.cfg.game = true;
+                    self.target = candidates.into_iter().find(|t| t.0 as usize == chosen);
+                }
+            }
+            AUDIO => self.cfg.game = !self.cfg.game,
+            SIZE => self.cfg.hd = !self.cfg.hd,
+            FPS => self.cfg.fps = 90 - self.cfg.fps,
+            RATE => self.cfg.rate = self.cfg.rate % 24 + 6,
+            LENGTH => {
+                let items: Vec<_> = [5, 10, 15, 20, 30, 45, 60, 90, 120]
+                    .into_iter()
+                    .map(|n| (n, format!("{n} s")))
+                    .collect();
+                let n = menu(h, p, &items, self.cfg.seconds as usize);
+                if n != 0 {
+                    self.cfg.seconds = n as u32;
+                }
+            }
+            LESS => self.cfg.seconds = (self.cfg.seconds - 1).max(5),
+            MORE => self.cfg.seconds = (self.cfg.seconds + 1).min(120),
+            _ => {}
+        }
+        if let Err(e) = prefs.write("video.txt", &self.cfg.prefs()) {
+            self.tell(h, e.to_string(), true);
+        }
+    }
+}
