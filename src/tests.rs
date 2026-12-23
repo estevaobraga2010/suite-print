@@ -87,10 +87,29 @@ fn editor_roundtrip() {
             assert!(d.composed.save(p));
             let image = Image::open(p).unwrap();
             assert_eq!((image.1, image.2), (640, 480));
-            d.set(Tool::Image);
-            d.image = Some(Rc::new(image));
-            d.start((420, 280));
-            assert_eq!(GetPixel(d.composed.dc, 430, 290), bgr(0x10171d));
+            d.insert_image_centered(Rc::new(image));
+            assert!(d.selected.is_some());
+            let idx = d.selected.unwrap();
+            let orig_bounds = d.layers[idx].bounds;
+            let orig_center = d.layers[idx].center();
+            assert!((orig_center.0 - 320.0).abs() <= 2.0);
+            assert!((orig_center.1 - 240.0).abs() <= 2.0);
+            // Move image
+            d.start((320, 240));
+            d.motion((350, 260));
+            d.finish();
+            assert_eq!(d.layers[idx].bounds.0, orig_bounds.0 + 30);
+            // Rotate image using top handle
+            let rot_dist = (d.layers[idx].bounds.2.max(d.layers[idx].bounds.3) as f32 * 0.08)
+                .clamp(24.0, 48.0);
+            let (cx, cy) = d.layers[idx].center();
+            let top_y = (cy - d.layers[idx].bounds.3 as f32 / 2.0 - rot_dist).round() as i32;
+            d.start((cx.round() as i32, top_y));
+            d.motion((cx.round() as i32 + 120, cy.round() as i32));
+            d.finish();
+            assert!((d.layers[idx].angle - 90.0).abs() < 5.0);
+            d.history(false);
+            assert_eq!(d.layers[idx].angle, 0.0);
         }
         gp::GdiplusShutdown(token);
     }
@@ -135,6 +154,27 @@ fn render_ui() {
             for (i, x) in [110, 430, 750].into_iter().enumerate() {
                 assert_eq!(a.hit((x, 155)), EDIT_KEY + i);
             }
+            // Custom animated dropdown preview
+            if let Some((items, active)) = a.studio.menu_data(SIZE) {
+                a.open_popup(SIZE, items, active);
+                if let Some(p) = a.popup.as_mut() {
+                    p.progress = 1.0;
+                }
+                ui::paint(&mut a, panel.dc);
+                assert!(panel.save(Path::new("target/qa/popup.png")));
+                a.popup = None;
+            }
+            // Custom dark dialog preview
+            a.dialog = Some(Dialog {
+                title: "Suite Print".into(),
+                body: a.cfg.s(46).into(),
+                confirm: "Fechar sem salvar".into(),
+                cancel: Some("Cancelar".into()),
+                kind: DialogKind::CloseDiscard,
+            });
+            ui::paint(&mut a, panel.dc);
+            assert!(panel.save(Path::new("target/qa/dialog.png")));
+            a.dialog = None;
             a.studio.hot.begin(1);
             ui::paint(&mut a, panel.dc);
             assert_eq!(a.hit((110, 155)), 0);
@@ -174,6 +214,18 @@ fn render_ui() {
             let editor = Surface::new(1050, 630).unwrap();
             ui::paint(&mut a, editor.dc);
             assert!(editor.save(Path::new("target/qa/editor.png")));
+            // Preview inserted rotated image with dotted border + handles
+            if let Some(im) = Image::open(Path::new("target/qa/roundtrip.png")) {
+                if let Some(doc) = a.doc.as_mut() {
+                    doc.insert_image_centered(Rc::new(im));
+                    if let Some(i) = doc.selected {
+                        Rc::make_mut(&mut doc.layers[i]).angle = 16.0;
+                        doc.render();
+                    }
+                }
+                ui::paint(&mut a, editor.dc);
+                assert!(editor.save(Path::new("target/qa/editor_img.png")));
+            }
         }
         gp::GdiplusShutdown(token);
     }

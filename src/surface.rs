@@ -207,10 +207,43 @@ impl Image {
         ok.then(|| Image(clone.cast(), w as i32, h as i32))
     }
     pub unsafe fn draw(&self, dc: HDC, r: R) {
+        self.draw_rotated(
+            dc,
+            r.0 as f32 + r.2 as f32 / 2.0,
+            r.1 as f32 + r.3 as f32 / 2.0,
+            r.2 as f32,
+            r.3 as f32,
+            0.0,
+        );
+    }
+    pub unsafe fn draw_rotated(&self, dc: HDC, cx: f32, cy: f32, w: f32, h: f32, angle_deg: f32) {
         let mut g = null_mut();
         if gp::GdipCreateFromHDC(dc, &mut g) == 0 {
             gp::GdipSetInterpolationMode(g, 7);
-            gp::GdipDrawImageRectI(g, self.0, r.0, r.1, r.2, r.3);
+            gp::GdipSetSmoothingMode(g, 4);
+            let mut state = 0u32;
+            if angle_deg.abs() > 0.01 && gp::GdipSaveGraphics(g, &mut state) == 0 {
+                gp::GdipTranslateWorldTransform(g, cx, cy, 0);
+                gp::GdipRotateWorldTransform(g, angle_deg, 0);
+                gp::GdipDrawImageRectI(
+                    g,
+                    self.0,
+                    (-w / 2.0).round() as i32,
+                    (-h / 2.0).round() as i32,
+                    w.round().max(1.0) as i32,
+                    h.round().max(1.0) as i32,
+                );
+                gp::GdipRestoreGraphics(g, state);
+            } else {
+                gp::GdipDrawImageRectI(
+                    g,
+                    self.0,
+                    (cx - w / 2.0).round() as i32,
+                    (cy - h / 2.0).round() as i32,
+                    w.round().max(1.0) as i32,
+                    h.round().max(1.0) as i32,
+                );
+            }
             gp::GdipDeleteGraphics(g);
         }
     }
@@ -265,6 +298,90 @@ pub unsafe fn round_argb(dc: HDC, r: R, radius: i32, fill_argb: u32, edge_argb: 
             }
         }
         gp::GdipDeletePath(p);
+    }
+    gp::GdipDeleteGraphics(g);
+}
+pub unsafe fn replay_icon(dc: HDC, cx: f32, cy: f32, radius: f32, ink: u32, stroke: f32) {
+    let mut g = null_mut();
+    if gp::GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    gp::GdipSetSmoothingMode(g, 4);
+    gp::GdipSetPixelOffsetMode(g, 4);
+    let mut pen = null_mut();
+    if gp::GdipCreatePen1(0xff00_0000 | ink, stroke, 2, &mut pen) == 0 {
+        gp::GdipSetPenStartCap(pen, 2);
+        gp::GdipSetPenEndCap(pen, 2);
+        gp::GdipSetPenLineJoin(pen, 2);
+        // Clean 285-degree clockwise arc starting at 215° (upper-left gap for arrow).
+        let d = radius * 2.0;
+        gp::GdipDrawArc(g, pen, cx - radius, cy - radius, d, d, 215.0, -285.0);
+        // Arrowhead at the 215° start pointing upward-left along the tangent.
+        let a = 215.0_f32.to_radians();
+        let ax = cx + radius * a.cos();
+        let ay = cy + radius * a.sin();
+        let arrow = [
+            gp::PointF { X: ax - 0.5, Y: ay - radius * 0.56 },
+            gp::PointF { X: ax, Y: ay },
+            gp::PointF { X: ax + radius * 0.56, Y: ay + 0.5 },
+        ];
+        gp::GdipDrawLines(g, pen, arrow.as_ptr(), 3);
+        // Centered clock hands.
+        let hands = [
+            gp::PointF { X: cx, Y: cy - radius * 0.44 },
+            gp::PointF { X: cx, Y: cy },
+            gp::PointF { X: cx + radius * 0.34, Y: cy + radius * 0.24 },
+        ];
+        gp::GdipDrawLines(g, pen, hands.as_ptr(), 3);
+        gp::GdipDeletePen(pen);
+    }
+    gp::GdipDeleteGraphics(g);
+}
+pub unsafe fn dashed_box(
+    dc: HDC,
+    cx: f32,
+    cy: f32,
+    w: f32,
+    h: f32,
+    angle_deg: f32,
+    ink: u32,
+    stroke: f32,
+) {
+    let mut g = null_mut();
+    if gp::GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    gp::GdipSetSmoothingMode(g, 4);
+    let mut pen = null_mut();
+    if gp::GdipCreatePen1(0xff00_0000 | ink, stroke, 2, &mut pen) == 0 {
+        gp::GdipSetPenDashStyle(pen, 2); // DashStyleDot
+        let mut state = 0u32;
+        if angle_deg.abs() > 0.01 && gp::GdipSaveGraphics(g, &mut state) == 0 {
+            gp::GdipTranslateWorldTransform(g, cx, cy, 0);
+            gp::GdipRotateWorldTransform(g, angle_deg, 0);
+            gp::GdipDrawRectangle(g, pen, -w / 2.0, -h / 2.0, w, h);
+            gp::GdipRestoreGraphics(g, state);
+        } else {
+            gp::GdipDrawRectangle(g, pen, cx - w / 2.0, cy - h / 2.0, w, h);
+        }
+        gp::GdipDeletePen(pen);
+    }
+    gp::GdipDeleteGraphics(g);
+}
+pub unsafe fn line_f(dc: HDC, x1: f32, y1: f32, x2: f32, y2: f32, ink: u32, stroke: f32) {
+    let mut g = null_mut();
+    if gp::GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    gp::GdipSetSmoothingMode(g, 4);
+    let mut pen = null_mut();
+    if gp::GdipCreatePen1(0xff00_0000 | ink, stroke, 2, &mut pen) == 0 {
+        let pts = [
+            gp::PointF { X: x1, Y: y1 },
+            gp::PointF { X: x2, Y: y2 },
+        ];
+        gp::GdipDrawLines(g, pen, pts.as_ptr(), 2);
+        gp::GdipDeletePen(pen);
     }
     gp::GdipDeleteGraphics(g);
 }

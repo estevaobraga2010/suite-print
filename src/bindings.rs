@@ -211,7 +211,7 @@ impl VideoKeys {
     }
 }
 impl App {
-    pub unsafe fn edit_key(&mut self, id: usize, p: P) {
+    pub unsafe fn edit_key(&mut self, id: usize, _p: P) {
         let Some(d) = self.studio.hot.draft.as_mut() else {
             return;
         };
@@ -227,10 +227,9 @@ impl App {
                     .chain(96..=105)
                     .map(|k| (k as usize, key_name(k)))
                     .collect();
-                let k = menu(self.hwnd, p, &items, d.binding.key as usize);
-                if k != 0 {
-                    d.binding.key = k as u32
-                }
+                let active = d.binding.key as usize;
+                self.open_popup(KEY_MENU, items, active);
+                return;
             }
             KEY_DEFAULT => d.binding = Binding::default_for(d.index),
             KEY_CANCEL => self.studio.hot.draft = None,

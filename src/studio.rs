@@ -403,7 +403,7 @@ impl Studio {
             PostQuitMessage(0);
         }
     }
-    pub unsafe fn invoke(&mut self, id: usize, h: HWND, p: P, prefs: &Prefs, hotkey: bool) {
+    pub unsafe fn invoke(&mut self, id: usize, h: HWND, _p: P, prefs: &Prefs, hotkey: bool) {
         if id == FOLDER {
             if let Err(e) = fs::create_dir_all(&self.cfg.folder) {
                 self.tell(h, e.to_string(), true);
@@ -481,31 +481,26 @@ impl Studio {
         self.note.clear();
         self.bad = false;
         match id {
-            GAME => {
-                let mut candidates: Vec<(u32, String)> = Vec::new();
-                EnumWindows(
-                    Some(list),
-                    (&mut candidates as *mut Vec<(u32, String)>) as isize,
-                );
-                candidates.sort_by(|a, b| a.1.cmp(&b.1));
-                let mut items = vec![(1, self.s(11).to_string())];
-                for (pid, name) in candidates.iter().take(52) {
-                    items.push((*pid as usize, format!("{name}   ·   {pid}")));
-                }
-                let chosen = menu(
-                    h,
-                    p,
-                    &items,
-                    self.target.as_ref().map_or(1, |t| t.0 as usize),
-                );
-                if chosen != 0 {
-                    self.cfg.game = true;
-                    self.target = candidates.into_iter().find(|t| t.0 as usize == chosen);
-                }
-            }
+            GAME => {}
             AUDIO => self.cfg.game = !self.cfg.game,
-            SIZE => {
-                let items: Vec<_> = [
+            SIZE => {}
+            FPS => self.cfg.fps = 90 - self.cfg.fps,
+            RATE => {}
+            CODEC => self.cfg.hevc = !self.cfg.hevc,
+            RC => self.cfg.vbr = !self.cfg.vbr,
+            LENGTH => {}
+            LESS => self.cfg.seconds = (self.cfg.seconds - 1).max(5),
+            MORE => self.cfg.seconds = (self.cfg.seconds + 1).min(120),
+            _ => {}
+        }
+        if let Err(e) = prefs.write("video.txt", &self.cfg.prefs()) {
+            self.tell(h, e.to_string(), true);
+        }
+    }
+    pub fn menu_data(&self, id: usize) -> Option<(Vec<(usize, String)>, usize)> {
+        match id {
+            SIZE => Some((
+                [
                     (720, "720p   ·   1280×720"),
                     (1080, "1080p   ·   1920×1080"),
                     (1440, "2K   ·   2560×1440"),
@@ -513,38 +508,61 @@ impl Studio {
                 ]
                 .into_iter()
                 .map(|(n, s)| (n, s.to_string()))
-                .collect();
-                let n = menu(h, p, &items, self.cfg.res as usize);
-                if n != 0 {
-                    self.cfg.res = n as u32;
-                }
-            }
-            FPS => self.cfg.fps = 90 - self.cfg.fps,
-            RATE => {
-                let items: Vec<_> = record::BITRATES
+                .collect(),
+                self.cfg.res as usize,
+            )),
+            RATE => Some((
+                record::BITRATES
                     .into_iter()
                     .map(|n| (n as usize, format!("{n} Mb/s")))
-                    .collect();
-                let n = menu(h, p, &items, self.cfg.rate as usize);
-                if n != 0 {
-                    self.cfg.rate = n as u32;
-                }
-            }
-            CODEC => self.cfg.hevc = !self.cfg.hevc,
-            RC => self.cfg.vbr = !self.cfg.vbr,
-            LENGTH => {
-                let items: Vec<_> = [5, 10, 15, 20, 30, 45, 60, 90, 120]
+                    .collect(),
+                self.cfg.rate as usize,
+            )),
+            LENGTH => Some((
+                [5, 10, 15, 20, 30, 45, 60, 90, 120]
                     .into_iter()
                     .map(|n| (n, format!("{n} s")))
-                    .collect();
-                let n = menu(h, p, &items, self.cfg.seconds as usize);
-                if n != 0 {
-                    self.cfg.seconds = n as u32;
+                    .collect(),
+                self.cfg.seconds as usize,
+            )),
+            GAME => {
+                let mut candidates: Vec<(u32, String)> = Vec::new();
+                unsafe {
+                    EnumWindows(
+                        Some(list),
+                        (&mut candidates as *mut Vec<(u32, String)>) as isize,
+                    );
                 }
+                candidates.sort_by(|a, b| a.1.cmp(&b.1));
+                let mut items = vec![(1, self.s(11).to_string())];
+                for (pid, name) in candidates.iter().take(52) {
+                    items.push((*pid as usize, format!("{name}   ·   {pid}")));
+                }
+                Some((items, self.target.as_ref().map_or(1, |t| t.0 as usize)))
             }
-            LESS => self.cfg.seconds = (self.cfg.seconds - 1).max(5),
-            MORE => self.cfg.seconds = (self.cfg.seconds + 1).min(120),
-            _ => {}
+            _ => None,
+        }
+    }
+    pub unsafe fn apply_menu(&mut self, id: usize, chosen: usize, h: HWND, prefs: &Prefs) {
+        if self.running.is_some() {
+            self.tell(h, self.s(20).into(), true);
+            return;
+        }
+        self.note.clear();
+        self.bad = false;
+        match id {
+            SIZE => self.cfg.res = chosen as u32,
+            RATE => self.cfg.rate = chosen as u32,
+            LENGTH => self.cfg.seconds = chosen as u32,
+            GAME => {
+                self.cfg.game = true;
+                self.target = if chosen == 1 {
+                    None
+                } else {
+                    process(chosen as u32).map(|name| (chosen as u32, name))
+                };
+            }
+            _ => return,
         }
         if let Err(e) = prefs.write("video.txt", &self.cfg.prefs()) {
             self.tell(h, e.to_string(), true);

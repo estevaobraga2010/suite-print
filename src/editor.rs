@@ -9,6 +9,13 @@ pub enum Tool {
     Text,
     Image,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DragKind {
+    Draw,
+    Move,
+    Resize,
+    Rotate,
+}
 #[derive(Clone)]
 pub struct Mark {
     pub tool: Tool,
@@ -20,8 +27,33 @@ pub struct Mark {
     pub font: LOGFONTW,
     pub image: Option<Rc<Image>>,
     pub bounds: R,
+    pub angle: f32,
 }
 impl Mark {
+    pub fn center(&self) -> (f32, f32) {
+        (
+            self.bounds.0 as f32 + self.bounds.2 as f32 / 2.0,
+            self.bounds.1 as f32 + self.bounds.3 as f32 / 2.0,
+        )
+    }
+    pub fn local(&self, p: P) -> (f32, f32) {
+        let (cx, cy) = self.center();
+        let dx = p.0 as f32 - cx;
+        let dy = p.1 as f32 - cy;
+        let rad = (-self.angle).to_radians();
+        (
+            dx * rad.cos() - dy * rad.sin(),
+            dx * rad.sin() + dy * rad.cos(),
+        )
+    }
+    pub fn world_pt(&self, lx: f32, ly: f32) -> (f32, f32) {
+        let (cx, cy) = self.center();
+        let rad = self.angle.to_radians();
+        (
+            cx + lx * rad.cos() - ly * rad.sin(),
+            cy + lx * rad.sin() + ly * rad.cos(),
+        )
+    }
     pub unsafe fn paint(&mut self, dc: HDC) {
         let a = self.points[0];
         let b = *self.points.last().unwrap();
@@ -56,7 +88,15 @@ impl Mark {
             Tool::Mask => fill(dc, r, 0x10171d),
             Tool::Image => {
                 if let Some(im) = &self.image {
-                    im.draw(dc, self.bounds)
+                    let (cx, cy) = self.center();
+                    im.draw_rotated(
+                        dc,
+                        cx,
+                        cy,
+                        self.bounds.2 as f32,
+                        self.bounds.3 as f32,
+                        self.angle,
+                    );
                 }
             }
             Tool::Text => {
@@ -90,7 +130,7 @@ pub struct Doc {
     pub font: LOGFONTW,
     pub image: Option<Rc<Image>>,
     pub dirty: bool,
-    pub drag: Option<(P, Mark, bool)>,
+    pub drag: Option<(P, Mark, DragKind)>,
     text_moved: bool,
     pub zoom: f64,
     pub pan: P,
@@ -156,7 +196,32 @@ impl Doc {
             font: self.font,
             image: self.image.clone(),
             bounds: R::default(),
+            angle: 0.0,
         }
+    }
+    pub unsafe fn insert_image_centered(&mut self, im: Rc<Image>) {
+        let max_w = (self.base.w as f64 * 0.72).max(24.0);
+        let max_h = (self.base.h as f64 * 0.72).max(24.0);
+        let scale = 1.0f64
+            .min(max_w / im.1 as f64)
+            .min(max_h / im.2 as f64);
+        let w = ((im.1 as f64 * scale).round() as i32).max(24).min(self.base.w);
+        let h = ((im.2 as f64 * scale).round() as i32).max(24).min(self.base.h);
+        let x = (self.base.w - w) / 2;
+        let y = (self.base.h - h) / 2;
+        let mut mark = self.mark((x, y));
+        mark.tool = Tool::Image;
+        mark.image = Some(im);
+        mark.bounds = R(x, y, w, h);
+        mark.angle = 0.0;
+        self.checkpoint();
+        self.tool = Tool::Image;
+        self.image = None;
+        self.layers.push(Rc::new(mark));
+        self.selected = Some(self.layers.len() - 1);
+        self.drag = None;
+        self.text_moved = false;
+        self.render();
     }
     pub fn checkpoint(&mut self) {
         if self.undo.len() >= 60 {
@@ -216,10 +281,12 @@ impl Doc {
     pub unsafe fn start(&mut self, p: P) -> bool {
         if self.tool == Tool::Text {
             if let Some(i) = self.selected {
-                let r = self.layers[i].bounds;
-                if R(r.0 + r.2 - 9, r.1 + r.3 - 9, 20, 20).inside(p) {
-                    self.drag = Some((p, (*self.layers[i]).clone(), true));
-                    return false;
+                if self.layers[i].tool == Tool::Text {
+                    let r = self.layers[i].bounds;
+                    if R(r.0 + r.2 - 9, r.1 + r.3 - 9, 20, 20).inside(p) {
+                        self.drag = Some((p, (*self.layers[i]).clone(), DragKind::Resize));
+                        return false;
+                    }
                 }
             }
             self.selected = self
@@ -229,38 +296,62 @@ impl Doc {
             if let Some(i) = self.selected {
                 self.font = self.layers[i].font;
                 self.ink = self.layers[i].ink;
-                self.drag = Some((p, (*self.layers[i]).clone(), false));
+                self.drag = Some((p, (*self.layers[i]).clone(), DragKind::Move));
                 return false;
             }
             return true;
         }
-        let mut mark = self.mark(p);
         if self.tool == Tool::Image {
-            if let Some(im) = &mark.image {
-                let scale = 1.0f64
-                    .min((self.base.w - p.0) as f64 / im.1 as f64)
-                    .min((self.base.h - p.1) as f64 / im.2 as f64);
-                mark.bounds = R(
-                    p.0,
-                    p.1,
-                    ((im.1 as f64 * scale) as i32).max(1),
-                    ((im.2 as f64 * scale) as i32).max(1),
-                );
-                self.checkpoint();
-                self.layers.push(Rc::new(mark));
-                self.set(Tool::Pen);
-                self.render();
+            if let Some(i) = self.selected {
+                let m = &self.layers[i];
+                if m.tool == Tool::Image {
+                    let (lx, ly) = m.local(p);
+                    let (hw, hh) = (m.bounds.2 as f32 / 2.0, m.bounds.3 as f32 / 2.0);
+                    let handle_r = 16.0_f32;
+                    let rot_dist = (m.bounds.2.max(m.bounds.3) as f32 * 0.08).clamp(24.0, 48.0);
+                    // Rotation handle above top-center
+                    if (lx).hypot(ly + hh + rot_dist) <= handle_r + 6.0 {
+                        self.drag = Some((p, (**m).clone(), DragKind::Rotate));
+                        return false;
+                    }
+                    // 4 corner resize handles
+                    for (cx, cy) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
+                        if (lx - cx).hypot(ly - cy) <= handle_r {
+                            self.drag = Some((p, (**m).clone(), DragKind::Resize));
+                            return false;
+                        }
+                    }
+                    // Inside body -> move
+                    if lx.abs() <= hw && ly.abs() <= hh {
+                        self.drag = Some((p, (**m).clone(), DragKind::Move));
+                        return false;
+                    }
+                }
             }
+            // Check clicking another inserted image layer
+            if let Some(i) = self.layers.iter().rposition(|m| {
+                if m.tool != Tool::Image {
+                    return false;
+                }
+                let (lx, ly) = m.local(p);
+                lx.abs() <= m.bounds.2 as f32 / 2.0 && ly.abs() <= m.bounds.3 as f32 / 2.0
+            }) {
+                self.selected = Some(i);
+                self.drag = Some((p, (*self.layers[i]).clone(), DragKind::Move));
+                return false;
+            }
+            self.selected = None;
             return false;
         }
+        let mark = self.mark(p);
         self.checkpoint();
-        self.drag = Some((p, mark.clone(), false));
+        self.drag = Some((p, mark.clone(), DragKind::Draw));
         self.layers.push(Rc::new(mark));
         self.render();
         false
     }
     pub unsafe fn motion(&mut self, p: P) {
-        let Some((start, orig, resize)) = &self.drag else {
+        let Some((start, orig, kind)) = &self.drag else {
             return;
         };
         if self.tool == Tool::Text {
@@ -270,7 +361,7 @@ impl Doc {
                 return;
             }
             let mut mark = orig.clone();
-            if *resize {
+            if *kind == DragKind::Resize {
                 mark.font.lfHeight = -(orig.font.lfHeight.abs() + dy).clamp(6, 600);
                 self.font = mark.font;
             } else {
@@ -278,6 +369,47 @@ impl Doc {
                     (orig.points[0].0 + dx).clamp(0, self.base.w - 1),
                     (orig.points[0].1 + dy).clamp(0, self.base.h - 1),
                 );
+            }
+            if !self.text_moved {
+                self.checkpoint();
+                self.text_moved = true;
+            }
+            self.layers[i] = Rc::new(mark);
+        } else if self.tool == Tool::Image {
+            let Some(i) = self.selected else { return };
+            let mut mark = orig.clone();
+            let (cx, cy) = orig.center();
+            match kind {
+                DragKind::Move => {
+                    let (dx, dy) = (p.0 - start.0, p.1 - start.1);
+                    if dx == 0 && dy == 0 && !self.text_moved {
+                        return;
+                    }
+                    mark.bounds.0 = (orig.bounds.0 + dx).clamp(-orig.bounds.2 + 12, self.base.w - 12);
+                    mark.bounds.1 = (orig.bounds.1 + dy).clamp(-orig.bounds.3 + 12, self.base.h - 12);
+                    mark.points[0] = (mark.bounds.0, mark.bounds.1);
+                }
+                DragKind::Resize => {
+                    let orig_dist = ((start.0 as f32 - cx).hypot(start.1 as f32 - cy)).max(8.0);
+                    let cur_dist = ((p.0 as f32 - cx).hypot(p.1 as f32 - cy)).max(8.0);
+                    let ratio = (cur_dist / orig_dist).clamp(0.1, 8.0);
+                    let nw = ((orig.bounds.2 as f32 * ratio).round() as i32)
+                        .clamp(16, self.base.w * 4);
+                    let nh = ((orig.bounds.3 as f32 * ratio).round() as i32)
+                        .clamp(16, self.base.h * 4);
+                    mark.bounds = R(
+                        (cx - nw as f32 / 2.0).round() as i32,
+                        (cy - nh as f32 / 2.0).round() as i32,
+                        nw,
+                        nh,
+                    );
+                    mark.points[0] = (mark.bounds.0, mark.bounds.1);
+                }
+                DragKind::Rotate => {
+                    let ang = (p.1 as f32 - cy).atan2(p.0 as f32 - cx).to_degrees() + 90.0;
+                    mark.angle = ang;
+                }
+                DragKind::Draw => return,
             }
             if !self.text_moved {
                 self.checkpoint();

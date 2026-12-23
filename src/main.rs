@@ -38,6 +38,30 @@ enum Mode {
     Selection,
     Editor,
 }
+const ANIM_TIMER: usize = 49;
+const DIALOG_OK: usize = 900;
+const DIALOG_CANCEL: usize = 901;
+const MENU_ITEM: usize = 1000;
+pub struct Popup {
+    pub target: usize,
+    pub items: Vec<(usize, String)>,
+    pub active: usize,
+    pub anchor: R,
+    pub progress: f32,
+    pub scroll: i32,
+}
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum DialogKind {
+    Info,
+    CloseDiscard,
+}
+pub struct Dialog {
+    pub title: String,
+    pub body: String,
+    pub confirm: String,
+    pub cancel: Option<String>,
+    pub kind: DialogKind,
+}
 const SWATCHES: [u32; 6] = [0xff515f, 0xffbd43, 0x77ebc9, 0x65baff, 0xba92ff, 0xffffff];
 struct App {
     studio: Studio,
@@ -67,6 +91,8 @@ struct App {
     input_font: HFONT,
     text_at: P,
     taskbar: u32,
+    popup: Option<Popup>,
+    dialog: Option<Dialog>,
 }
 impl App {
     unsafe fn new(hwnd: HWND) -> Self {
@@ -99,6 +125,8 @@ impl App {
             input_font: null_mut(),
             text_at: (0, 0),
             taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+            popup: None,
+            dialog: None,
         };
         if !hwnd.is_null() {
             a.apply(false);
@@ -409,33 +437,79 @@ impl App {
         self.notice.clear();
         self.layout(rect(mi.rcMonitor));
     }
-    unsafe fn warn(&self, msg: &str) {
-        MessageBoxW(
-            self.hwnd,
-            wide(msg).as_ptr(),
-            wide("Suite Print").as_ptr(),
-            MB_OK | MB_ICONWARNING,
-        );
+    unsafe fn open_popup(&mut self, target: usize, items: Vec<(usize, String)>, active: usize) {
+        let anchor = self
+            .hits
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == target)
+            .map(|(_, r)| *r)
+            .unwrap_or(R(self.size.0 / 2 - 80, self.size.1 / 2 - 20, 160, 36));
+        let active_idx = items.iter().position(|(id, _)| *id == active).unwrap_or(0) as i32;
+        let max_vis = 8i32;
+        let max_scroll = (items.len() as i32 - max_vis).max(0);
+        let scroll = (active_idx - max_vis / 2).clamp(0, max_scroll);
+        self.popup = Some(Popup {
+            target,
+            items,
+            active,
+            anchor,
+            progress: 0.0,
+            scroll,
+        });
+        SetTimer(self.hwnd, ANIM_TIMER, 16, None);
+        self.redraw();
     }
-    unsafe fn close(&mut self) {
-        if !self.input.is_null() {
-            self.end_text(false);
-            return;
+    unsafe fn close_popup(&mut self) {
+        if self.popup.take().is_some() {
+            KillTimer(self.hwnd, ANIM_TIMER);
+            self.redraw();
         }
-        if self.doc.as_ref().is_some_and(|d| d.dirty)
-            && MessageBoxW(
-                self.hwnd,
-                wide(self.cfg.s(46)).as_ptr(),
-                wide("Suite Print").as_ptr(),
-                MB_YESNO | MB_ICONQUESTION,
-            ) != IDYES
-        {
+    }
+    unsafe fn apply_popup(&mut self, index: usize) {
+        let Some(p) = self.popup.take() else {
             return;
+        };
+        KillTimer(self.hwnd, ANIM_TIMER);
+        let Some(&(chosen, _)) = p.items.get(index) else {
+            return;
+        };
+        match p.target {
+            SIZE | RATE | GAME | LENGTH => {
+                self.studio.apply_menu(p.target, chosen, self.hwnd, &self.cfg);
+            }
+            8 => self.key = chosen as u32,
+            10 => {
+                self.cfg.delay = (chosen - 1) as u32;
+                self.persist("delay.txt", &self.cfg.delay.to_string());
+            }
+            KEY_MENU => {
+                if let Some(d) = self.studio.hot.draft.as_mut() {
+                    d.binding.key = chosen as u32;
+                    d.error.clear();
+                }
+            }
+            31 => {
+                if let Some(d) = self.doc.as_mut() {
+                    d.style = chosen - 24;
+                }
+            }
+            33 => {
+                if let Some(d) = self.doc.as_mut() {
+                    d.width = chosen as i32;
+                }
+            }
+            _ => {}
         }
+        self.redraw();
+    }
+    unsafe fn finish_close(&mut self) {
         let show = self.mode != Mode::Settings && self.restore;
         if self.anchor.is_some() || self.pan.is_some() {
             ReleaseCapture();
         }
+        self.close_popup();
+        self.dialog = None;
         self.shot = None;
         self.back = None;
         self.doc = None;
@@ -446,6 +520,60 @@ impl App {
         if show {
             self.settings()
         }
+    }
+    unsafe fn confirm_dialog(&mut self) {
+        let Some(dlg) = self.dialog.take() else {
+            return;
+        };
+        if dlg.kind == DialogKind::CloseDiscard {
+            self.finish_close();
+        }
+        self.redraw();
+    }
+    unsafe fn warn(&mut self, msg: &str) {
+        self.close_popup();
+        self.dialog = Some(Dialog {
+            title: "Suite Print".into(),
+            body: msg.into(),
+            confirm: "OK".into(),
+            cancel: None,
+            kind: DialogKind::Info,
+        });
+        self.redraw();
+    }
+    unsafe fn close(&mut self) {
+        if self.popup.is_some() {
+            self.close_popup();
+            return;
+        }
+        if self.dialog.is_some() {
+            self.dialog = None;
+            self.redraw();
+            return;
+        }
+        if !self.input.is_null() {
+            self.end_text(false);
+            return;
+        }
+        if self.doc.as_ref().is_some_and(|d| d.dirty) {
+            let discard = match self.cfg.lang {
+                0 => "Close without saving",
+                2 => "Закрыть без сохранения",
+                3 => "不保存并关闭",
+                4 => "保存せずに閉じる",
+                _ => "Fechar sem salvar",
+            };
+            self.dialog = Some(Dialog {
+                title: "Suite Print".into(),
+                body: self.cfg.s(46).into(),
+                confirm: discard.into(),
+                cancel: Some(self.cfg.s(39).into()),
+                kind: DialogKind::CloseDiscard,
+            });
+            self.redraw();
+            return;
+        }
+        self.finish_close();
     }
     unsafe fn begin_text(&mut self, p: P) {
         let Some(d) = self.doc.as_ref() else { return };
@@ -524,12 +652,33 @@ impl App {
         let mut pt = zeroed();
         GetCursorPos(&mut pt);
         let p = (pt.x, pt.y);
+        if id == DIALOG_OK {
+            self.confirm_dialog();
+            return;
+        }
+        if id == DIALOG_CANCEL {
+            self.dialog = None;
+            self.redraw();
+            return;
+        }
+        if id >= MENU_ITEM {
+            self.apply_popup(id - MENU_ITEM);
+            return;
+        }
         if self.mode == Mode::Settings {
             match id {
                 EDIT_KEY..=EDIT_LAST => self.studio.hot.begin(id - EDIT_KEY),
                 KEY_CTRL..=KEY_SAVE => {
                     self.edit_key(id, p);
                     return;
+                }
+                SIZE | RATE | GAME | LENGTH => {
+                    if self.studio.running.is_some() {
+                        self.studio.invoke(id, hwnd, p, &self.cfg, false);
+                    } else if let Some((items, active)) = self.studio.menu_data(id) {
+                        self.open_popup(id, items, active);
+                        return;
+                    }
                 }
                 REC..=RC => self.studio.invoke(id, hwnd, p, &self.cfg, false),
                 1 | 2 | 4 => self.mods ^= id as u32,
@@ -538,10 +687,9 @@ impl App {
                         .into_iter()
                         .map(|k| (k as usize, key_name(k)))
                         .collect();
-                    let k = menu(hwnd, p, &items, self.key as usize);
-                    if k != 0 {
-                        self.key = k as u32;
-                    }
+                    let active = self.key as usize;
+                    self.open_popup(8, items, active);
+                    return;
                 }
                 9 => self.apply(true),
                 10 => {
@@ -558,11 +706,9 @@ impl App {
                             )
                         })
                         .collect();
-                    let n = menu(hwnd, p, &items, self.cfg.delay as usize + 1);
-                    if n != 0 {
-                        self.cfg.delay = (n - 1) as u32;
-                        self.persist("delay.txt", &self.cfg.delay.to_string());
-                    }
+                    let active = self.cfg.delay as usize + 1;
+                    self.open_popup(10, items, active);
+                    return;
                 }
                 11 => {
                     self.cfg.quick = !self.cfg.quick;
@@ -612,8 +758,7 @@ impl App {
             25 => {
                 if let Some(p) = file(hwnd, &self.cfg, false) {
                     if let Some(im) = Image::open(&p) {
-                        d.set(Tool::Image);
-                        d.image = Some(Rc::new(im));
+                        d.insert_image_centered(Rc::new(im));
                     } else {
                         self.notice = format!("{}{}", self.cfg.s(35), p.display());
                     }
@@ -632,7 +777,8 @@ impl App {
                     self.notice =
                         format!("{}{}", self.cfg.s(if ok { 44 } else { 45 }), p.display());
                     if !ok {
-                        self.warn(&self.notice);
+                        let msg = self.notice.clone();
+                        self.warn(&msg);
                     }
                 }
             }
@@ -653,10 +799,9 @@ impl App {
             }
             31 => {
                 let items: Vec<_> = (24..28).map(|n| (n, self.cfg.s(n).to_string())).collect();
-                let k = menu(hwnd, p, &items, d.style + 24);
-                if k != 0 {
-                    d.style = k - 24;
-                }
+                let active = d.style + 24;
+                self.open_popup(31, items, active);
+                return;
             }
             32 => d.width = (d.width - 1).max(1),
             33 => {
@@ -664,10 +809,9 @@ impl App {
                     .into_iter()
                     .map(|n| (n, format!("{n} px")))
                     .collect();
-                let k = menu(hwnd, p, &items, d.width as usize);
-                if k != 0 {
-                    d.width = k as i32;
-                }
+                let active = d.width as usize;
+                self.open_popup(33, items, active);
+                return;
             }
             34 => d.width = (d.width + 1).min(100),
             35 => {
@@ -718,15 +862,19 @@ impl App {
             self.redraw();
         }
         if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
+            if self.popup.is_some() && hit < MENU_ITEM {
+                self.close_popup();
+                return;
+            }
             if hit != 0 {
                 self.action(hit);
                 return;
             }
-            if !self.input.is_null() {
+            if !self.input.is_null() || self.dialog.is_some() {
                 return;
             }
         }
-        if self.mode != Mode::Editor || !self.input.is_null() {
+        if self.mode != Mode::Editor || !self.input.is_null() || self.dialog.is_some() || self.popup.is_some() {
             return;
         }
         let d = self.doc.as_mut().unwrap();
@@ -773,6 +921,21 @@ impl App {
     }
     unsafe fn keyboard(&mut self, key: usize) {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        if self.popup.is_some() {
+            if key == 27 {
+                self.close_popup();
+            }
+            return;
+        }
+        if self.dialog.is_some() {
+            if key == 27 {
+                self.dialog = None;
+                self.redraw();
+            } else if key == 13 {
+                self.confirm_dialog();
+            }
+            return;
+        }
         if !self.input.is_null() {
             if key == 27 || ctrl && key == 13 {
                 self.end_text(key != 27)
@@ -835,6 +998,7 @@ impl App {
             n if n == self.taskbar => tray(hwnd, NIM_ADD, ""),
             WM_KEYDOWN | WM_SYSKEYDOWN
                 if self.studio.hot.draft.is_some()
+                    && self.popup.is_none()
                     && !(msg == WM_SYSKEYDOWN && w == VK_F4 as usize) =>
             {
                 if l & (1 << 30) == 0 {
@@ -849,6 +1013,17 @@ impl App {
                 self.studio.invoke(action, hwnd, (0, 0), &self.cfg, true);
                 if self.mode == Mode::Settings {
                     self.redraw();
+                }
+            }
+            WM_TIMER if w == ANIM_TIMER => {
+                if let Some(p) = self.popup.as_mut() {
+                    p.progress = (p.progress + 0.14).min(1.0);
+                    if p.progress >= 1.0 {
+                        KillTimer(hwnd, ANIM_TIMER);
+                    }
+                    self.redraw();
+                } else {
+                    KillTimer(hwnd, ANIM_TIMER);
                 }
             }
             WM_TIMER if w == POLL => {
@@ -872,6 +1047,14 @@ impl App {
                 self.pan = None;
                 if let Some(d) = self.doc.as_mut() {
                     d.finish();
+                }
+            }
+            WM_MOUSEWHEEL if self.popup.is_some() => {
+                if let Some(p) = self.popup.as_mut() {
+                    let delta = if (w >> 16) as i16 > 0 { -1 } else { 1 };
+                    let max_scroll = (p.items.len() as i32 - 8).max(0);
+                    p.scroll = (p.scroll + delta).clamp(0, max_scroll);
+                    self.redraw();
                 }
             }
             WM_MOUSEWHEEL if self.mode == Mode::Editor => {

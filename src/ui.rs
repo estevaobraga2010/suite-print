@@ -319,15 +319,14 @@ impl Ui {
                     }
                 }
                 1 => {
-                    let circle: Vec<_> = (0..27)
-                        .map(|k| {
-                            let theta = 3.65 + k as f64 * 0.197;
-                            ((theta.cos() * 9.) as i32, (theta.sin() * 9.) as i32)
-                        })
-                        .collect();
-                    stroke(&circle);
-                    stroke(&[(-9, -10), (-8, -4), (-2, -5)]);
-                    stroke(&[(0, -4), (0, 0), (4, 3)]);
+                    replay_icon(
+                        dc,
+                        self.u(x + 39) as f32,
+                        self.u(135) as f32,
+                        self.u(9) as f32,
+                        accent,
+                        (self.scale * 1.9).max(1.4) as f32,
+                    );
                 }
                 _ => {
                     stroke(&[(-8, -9), (9, -9), (9, 9), (-8, 9), (-8, -9)]);
@@ -465,9 +464,9 @@ impl Ui {
 
         fill(dc, self.r(47, 498, 419, 1), DIVIDER);
 
-        // Replay duration & estimate
+        // Replay duration & memory estimate (progress bar removed)
         let (ram_mb, disk_mb) = v.cfg.estimate_mb();
-        self.text(47, 509, 180, 36, t(12), 13, true, FG);
+        self.text(47, 509, 180, 32, t(12), 13, true, FG);
         self.btn(LESS, 265, 510, 38, 34, "−", 0);
         self.btn(
             LENGTH,
@@ -479,27 +478,15 @@ impl Ui {
             3,
         );
         self.btn(MORE, 428, 510, 38, 34, "+", 0);
-
-        // Sleek rounded replay buffer progress bar
-        let fraction = (v.buffered as f64 / v.cfg.seconds as f64).clamp(0.0, 1.0);
-        round_argb(dc, self.r(47, 551, 214, 6), self.u(3), 0xff00_0000 | SURFACE, 0);
-        if fraction > 0.0 {
-            let pw = ((214.0 * fraction).round() as i32).max(6);
-            round_argb(dc, self.r(47, 551, pw, 6), self.u(3), 0xff00_0000 | ACCENT, 0);
-            if v.replay && v.buffered >= v.cfg.seconds {
-                let offset = ((v.elapsed % v.cfg.seconds) * 202 / v.cfg.seconds) as i32;
-                round_argb(dc, self.r(47 + offset, 549, 12, 10), self.u(5), 0xff00_0000 | FG, 0);
-            }
-        }
-        self.text_right(
-            268,
+        self.text(
+            47,
             544,
-            198,
-            20,
-            &format!("~{ram_mb} MB RAM  ·  ~{disk_mb} MB/min"),
+            419,
+            22,
+            &format!("Estimativa:  ~{ram_mb} MB RAM  ·  ~{disk_mb} MB/min em disco"),
             11,
             false,
-            SOFT,
+            MUTED,
         );
 
         // --- Right Card: Screen Capture ---
@@ -762,17 +749,16 @@ impl Ui {
         fill(dc, self.r(0, 117, w + 2, 1), DIVIDER);
 
         let tools = [
-            (20, 19, Tool::Pen, 100),
-            (21, 50, Tool::Arrow, 74),
-            (22, 51, Tool::Box, 102),
-            (23, 52, Tool::Mask, 86),
-            (24, 20, Tool::Text, 76),
-            (25, 21, Tool::Image, 128),
+            (20, 19, Tool::Pen, 106),
+            (21, 50, Tool::Arrow, 82),
+            (22, 51, Tool::Box, 110),
+            (24, 20, Tool::Text, 84),
+            (25, 21, Tool::Image, 140),
         ];
         let mut x = 16;
         for (id, n, t, bw) in tools {
             self.btn(id, x, 13, bw, 38, s(n), (t == d.tool) as u8);
-            x += bw + 6;
+            x += bw + 8;
         }
         self.btn(26, w - 256, 13, 108, 38, s(53), 0);
         self.pill_btn(27, w - 139, 13, 123, 38, s(23), 2, 9);
@@ -826,33 +812,92 @@ impl Ui {
         IntersectClipRect(dc, 0, area.1 - 6, self.w, area.1 + area.3 + 6);
         d.composed.draw(dc, v);
         if let Some(i) = d.selected {
-            let b = d.layers[i].bounds;
-            let r = R(
-                v.0 + b.0 * v.2 / d.base.w,
-                v.1 + b.1 * v.3 / d.base.h,
-                b.2 * v.2 / d.base.w,
-                b.3 * v.3 / d.base.h,
-            );
-            border(dc, r, ACCENT);
-            round_argb(
-                dc,
-                R(r.0 + r.2 - 6, r.1 + r.3 - 6, 12, 12),
-                6,
-                0xff00_0000 | ACCENT,
-                0xff0c_0f14,
-            );
+            let m = &d.layers[i];
+            if m.tool == Tool::Image {
+                let b = m.bounds;
+                let (cx_img, cy_img) = m.center();
+                let sx = v.2 as f32 / d.base.w as f32;
+                let sy = v.3 as f32 / d.base.h as f32;
+                let vcx = v.0 as f32 + cx_img * sx;
+                let vcy = v.1 as f32 + cy_img * sy;
+                let vw = b.2 as f32 * sx;
+                let vh = b.3 as f32 * sy;
+                dashed_box(dc, vcx, vcy, vw, vh, m.angle, ACCENT, 1.6);
+                let (hw, hh) = (b.2 as f32 / 2.0, b.3 as f32 / 2.0);
+                let rot_dist = (b.2.max(b.3) as f32 * 0.08).clamp(24.0, 48.0);
+                // Top rotation handle + stem line
+                let top_mid = m.world_pt(0.0, -hh);
+                let rot_pt = m.world_pt(0.0, -hh - rot_dist);
+                let tmx = v.0 as f32 + top_mid.0 * sx;
+                let tmy = v.1 as f32 + top_mid.1 * sy;
+                let rx = v.0 as f32 + rot_pt.0 * sx;
+                let ry = v.1 as f32 + rot_pt.1 * sy;
+                line_f(dc, tmx, tmy, rx, ry, ACCENT, 1.5);
+                round_argb(
+                    dc,
+                    R(rx.round() as i32 - 7, ry.round() as i32 - 7, 14, 14),
+                    7,
+                    0xff00_0000 | ACCENT,
+                    0xff0c_0f14,
+                );
+                // 4 corner resize handles
+                for (lx, ly) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
+                    let wp = m.world_pt(lx, ly);
+                    let hx = (v.0 as f32 + wp.0 * sx).round() as i32;
+                    let hy = (v.1 as f32 + wp.1 * sy).round() as i32;
+                    round_argb(
+                        dc,
+                        R(hx - 6, hy - 6, 12, 12),
+                        6,
+                        0xff00_0000 | FG,
+                        0xff00_0000 | ACCENT,
+                    );
+                }
+            } else {
+                let b = m.bounds;
+                let r = R(
+                    v.0 + b.0 * v.2 / d.base.w,
+                    v.1 + b.1 * v.3 / d.base.h,
+                    b.2 * v.2 / d.base.w,
+                    b.3 * v.3 / d.base.h,
+                );
+                border(dc, r, ACCENT);
+                round_argb(
+                    dc,
+                    R(r.0 + r.2 - 6, r.1 + r.3 - 6, 12, 12),
+                    6,
+                    0xff00_0000 | ACCENT,
+                    0xff0c_0f14,
+                );
+            }
         }
         RestoreDC(dc, saved);
 
         fill(dc, self.r(0, h - 37, w + 1, 40), CARD);
         fill(dc, self.r(0, h - 37, w + 1, 1), DIVIDER);
+        let img_hint = d
+            .selected
+            .and_then(|i| d.layers.get(i))
+            .filter(|m| m.tool == Tool::Image)
+            .map(|m| {
+                if m.angle.abs() > 0.5 {
+                    format!(
+                        "Arraste para mover  ·  Cantos para redimensionar  ·  Alça superior para girar ({:.0}°)  ·  Delete remove",
+                        m.angle
+                    )
+                } else {
+                    "Arraste para mover  ·  Cantos para redimensionar  ·  Alça superior para girar  ·  Delete remove"
+                        .to_string()
+                }
+            });
         let hint = if !a.notice.is_empty() {
-            &a.notice
+            a.notice.as_str()
+        } else if let Some(h) = img_hint.as_deref() {
+            h
         } else {
             match d.tool {
                 Tool::Text => s(if d.selected.is_some() { 32 } else { 29 }),
-                Tool::Mask => s(62),
-                Tool::Image => s(33),
+                Tool::Image => "Clique em Inserir imagem para adicionar uma foto centralizada.",
                 _ => s(64),
             }
         };
@@ -891,6 +936,244 @@ impl Ui {
             self.pill_btn(40, x + 338, y + 206, 126, 39, s(38), 2, 9);
         }
     }
+    unsafe fn popup(&mut self, p: &Popup) {
+        let dc = self.dc;
+        let row_h = self.u(32).max(24);
+        let pad = self.u(6);
+        let max_vis = 8usize;
+        let vis = p.items.len().min(max_vis);
+        if vis == 0 {
+            return;
+        }
+        let full_h = vis as i32 * row_h + pad * 2;
+        let menu_w = p.anchor.2.max(self.u(168)).min(self.w - self.u(20));
+        let x = p.anchor.0.clamp(self.u(8), (self.w - menu_w - self.u(8)).max(self.u(8)));
+        let space_below = self.h - (p.anchor.1 + p.anchor.3) - self.u(8);
+        let y = if space_below >= full_h || space_below >= p.anchor.1 - self.u(8) {
+            (p.anchor.1 + p.anchor.3 + self.u(4)).min(self.h - full_h - self.u(8)).max(self.u(8))
+        } else {
+            (p.anchor.1 - full_h - self.u(4)).max(self.u(8))
+        };
+
+        // Cubic ease-out slide-down animation
+        let t = p.progress.clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let cur_h = ((full_h as f32 * ease).round() as i32).max(self.u(10));
+        let cur_y = y - ((1.0 - ease) * self.u(6) as f32).round() as i32;
+
+        // Subtle outer drop shadow ring
+        round_argb(
+            dc,
+            R(x - 1, cur_y + 2, menu_w + 2, cur_h + 2),
+            self.u(12),
+            0x6600_0000,
+            0,
+        );
+        // Menu card
+        round_argb(
+            dc,
+            R(x, cur_y, menu_w, cur_h),
+            self.u(10),
+            0xf615_1a24,
+            EDGE_HOVER,
+        );
+
+        let saved = SaveDC(dc);
+        IntersectClipRect(dc, x, cur_y + pad, x + menu_w, cur_y + cur_h - pad);
+        self.hits.clear();
+        let has_scroll = p.items.len() > max_vis;
+        let item_w = menu_w - pad * 2 - if has_scroll { self.u(8) } else { 0 };
+        let start = (p.scroll as usize).min(p.items.len().saturating_sub(vis));
+        for (slot, (idx, (id, text))) in p
+            .items
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(vis)
+            .enumerate()
+        {
+            let iy = cur_y + pad + slot as i32 * row_h;
+            let ir = R(x + pad, iy, item_w, row_h);
+            let hover = t > 0.5 && ir.inside(self.mouse);
+            let active = *id == p.active;
+            if t > 0.35 {
+                self.hits.push((MENU_ITEM + idx, ir));
+            }
+            if active || hover {
+                round_argb(
+                    dc,
+                    ir,
+                    self.u(7),
+                    if active {
+                        0xff00_0000 | ACCENT_SOFT
+                    } else {
+                        0xff00_0000 | SURFACE_HOVER
+                    },
+                    if active { ACCENT_EDGE } else { 0 },
+                );
+            }
+            if active {
+                round_argb(
+                    dc,
+                    R(ir.0 + self.u(8), ir.1 + (row_h - self.u(6)) / 2, self.u(6), self.u(6)),
+                    self.u(3),
+                    0xff00_0000 | ACCENT,
+                    0,
+                );
+            }
+            let text_rc = R(
+                ir.0 + self.u(if active { 20 } else { 12 }),
+                ir.1,
+                ir.2 - self.u(if active { 26 } else { 18 }),
+                ir.3,
+            );
+            label(
+                dc,
+                text_rc,
+                text,
+                self.u(12),
+                active || hover,
+                if active { ACCENT } else { FG },
+                false,
+            );
+        }
+        // Thin scrollbar pill if list overflows
+        if has_scroll && p.items.len() > 0 {
+            let track_x = x + menu_w - pad - self.u(4);
+            let track_y = cur_y + pad + self.u(2);
+            let track_h = (vis as i32 * row_h - self.u(4)).max(12);
+            let thumb_h = ((track_h as f32 * vis as f32 / p.items.len() as f32).round() as i32)
+                .max(self.u(18));
+            let max_s = (p.items.len() - vis).max(1) as f32;
+            let thumb_y =
+                track_y + ((track_h - thumb_h) as f32 * start as f32 / max_s).round() as i32;
+            round_argb(
+                dc,
+                R(track_x, track_y, self.u(3), track_h),
+                self.u(2),
+                0x22ff_ffff,
+                0,
+            );
+            round_argb(
+                dc,
+                R(track_x, thumb_y, self.u(3), thumb_h),
+                self.u(2),
+                0x7734_d399,
+                0,
+            );
+        }
+        RestoreDC(dc, saved);
+    }
+    unsafe fn dialog(&mut self, dlg: &Dialog) {
+        let dc = self.dc;
+        self.hits.clear();
+        if let Some(shade) = Surface::new(1, 1) {
+            fill(shade.dc, R(0, 0, 1, 1), 0x05070b);
+            AlphaBlend(
+                dc,
+                0,
+                0,
+                self.w,
+                self.h,
+                shade.dc,
+                0,
+                0,
+                1,
+                1,
+                BLENDFUNCTION {
+                    BlendOp: 0,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 190,
+                    AlphaFormat: 0,
+                },
+            );
+        }
+        let cw = self.u(420).min(self.w - self.u(32));
+        let ch = self.u(188);
+        let cx = (self.w - cw) / 2;
+        let cy = (self.h - ch) / 2;
+        let cr = R(cx, cy, cw, ch);
+        round_argb(dc, R(cx - 2, cy + 4, cw + 4, ch + 4), self.u(16), 0x6600_0000, 0);
+        round_argb(dc, cr, self.u(14), 0xff00_0000 | CARD, EDGE_HOVER);
+
+        let accent = if dlg.kind == DialogKind::CloseDiscard {
+            REC_INK
+        } else {
+            ACCENT
+        };
+        round_argb(
+            dc,
+            R(cx + self.u(24), cy, cw - self.u(48), self.u(2).max(1)),
+            self.u(1),
+            0xcc00_0000 | accent,
+            0,
+        );
+        label(
+            dc,
+            R(cx + self.u(26), cy + self.u(22), cw - self.u(52), self.u(28)),
+            &dlg.title,
+            self.u(17),
+            true,
+            FG,
+            false,
+        );
+        label(
+            dc,
+            R(cx + self.u(26), cy + self.u(58), cw - self.u(52), self.u(48)),
+            &dlg.body,
+            self.u(13),
+            false,
+            SOFT,
+            false,
+        );
+        fill(
+            dc,
+            R(cx + self.u(26), cy + ch - self.u(70), cw - self.u(52), 1),
+            DIVIDER,
+        );
+
+        let bh = self.u(38);
+        let by = cy + ch - self.u(54);
+        if let Some(cancel) = &dlg.cancel {
+            let bw_ok = self.u(166);
+            let bw_cancel = self.u(116);
+            let r_ok = R(cx + cw - self.u(24) - bw_ok, by, bw_ok, bh);
+            let r_cancel = R(r_ok.0 - self.u(10) - bw_cancel, by, bw_cancel, bh);
+            self.hits.push((DIALOG_CANCEL, r_cancel));
+            self.hits.push((DIALOG_OK, r_ok));
+            let h_cancel = r_cancel.inside(self.mouse);
+            let h_ok = r_ok.inside(self.mouse);
+            round_argb(
+                dc,
+                r_cancel,
+                self.u(9),
+                0xff00_0000 | if h_cancel { SURFACE_HOVER } else { SURFACE },
+                if h_cancel { EDGE_HOVER } else { EDGE },
+            );
+            label(dc, r_cancel, cancel, self.u(13), true, FG, true);
+            round_argb(
+                dc,
+                r_ok,
+                self.u(9),
+                0xff00_0000 | if h_ok { 0x471f24 } else { REC_SOFT },
+                REC_EDGE,
+            );
+            label(dc, r_ok, &dlg.confirm, self.u(13), true, REC_INK, true);
+        } else {
+            let bw = self.u(120);
+            let r_ok = R(cx + cw - self.u(24) - bw, by, bw, bh);
+            self.hits.push((DIALOG_OK, r_ok));
+            let h_ok = r_ok.inside(self.mouse);
+            round_argb(
+                dc,
+                r_ok,
+                self.u(9),
+                0xff00_0000 | if h_ok { ACCENT_HOVER } else { ACCENT },
+                0,
+            );
+            label(dc, r_ok, &dlg.confirm, self.u(13), true, DARK, true);
+        }
+    }
 }
 pub unsafe fn paint(a: &mut App, dc: HDC) {
     let (w, h) = a.size;
@@ -918,6 +1201,12 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
                 ui.editor(a, doc)
             }
         }
+    }
+    if let Some(p) = &a.popup {
+        ui.popup(p);
+    }
+    if let Some(dlg) = &a.dialog {
+        ui.dialog(dlg);
     }
     a.hits = ui.hits;
     buf.draw(dc, R(0, 0, w, h));
