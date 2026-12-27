@@ -40,7 +40,7 @@ class InstallerTest
             Verify(Hash(Path.Combine(dir,@"Media\ffmpeg.exe"))==Hash(@"Media\ffmpeg.exe"),"upgrade installs NVENC backend");
             Setup.Install(dir,false);
             Verify(Hash(Path.Combine(dir,@"Media\ffmpeg.exe"))==Hash(@"Media\ffmpeg.exe"),"repeat update");
-            using(var reg=Registry.CurrentUser.OpenSubKey(key)) Verify((string)reg.GetValue("DisplayVersion")=="2.1.2","version in test registry");
+            using(var reg=Registry.CurrentUser.OpenSubKey(key)) Verify((string)reg.GetValue("DisplayVersion")=="2.1.3","version in test registry");
         } finally {
             Setup.RemoveMedia(dir);
             Registry.CurrentUser.DeleteSubKey(key,false);

@@ -17,6 +17,7 @@ use windows_sys::Win32::{
 mod bindings;
 use bindings::*;
 mod capture;
+mod chime;
 mod draw;
 mod editor;
 mod mic;
@@ -99,7 +100,7 @@ fn help_info(idx: usize) -> (&'static str, &'static str) {
         ),
         3 => (
             "Formato do vídeo (codec)",
-            "H.264 funciona em praticamente qualquer site, Discord ou reprodutor.\nHEVC (H.265) mantém a mesma nitidez ocupando bem menos espaço no disco.",
+            "Os vídeos são gravados em H.264, que abre em praticamente qualquer reprodutor, site ou no Discord.\nA gravação é feita pela placa de vídeo (NVENC).",
         ),
         4 => (
             "Modo de taxa (VBR / CBR)",
@@ -126,8 +127,8 @@ fn help_info(idx: usize) -> (&'static str, &'static str) {
             "Clique no microfone para ligar ou mutar, inclusive durante a gravação e o replay. A barra mostra se a sua voz está chegando.\nMutado, o Suite Print fecha o microfone e não escuta nada.",
         ),
         _ => (
-            "Salvar direto em tela cheia",
-            "Quando ligado, o print em jogos em tela cheia é salvo direto na pasta de Capturas sem abrir o editor — evitando minimizar o jogo.",
+            "Selecionar área dentro do jogo",
+            "Ligado: o atalho congela a imagem do jogo para você arrastar e escolher a área. Depois, o editor abre.\nDesligado: o print da tela inteira vai direto para a pasta Capturas, sem tirar você do jogo.",
         ),
     }
 }

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/vers%C3%A3o-2.1.2-2B65FF" alt="Versão 2.1.2">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-2.1.3-2B65FF" alt="Versão 2.1.3">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2B65FF" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/feito%20em-Rust-FF2D46" alt="Feito em Rust">
   <img src="https://img.shields.io/badge/idiomas-5-00E676" alt="5 idiomas">
@@ -24,7 +24,7 @@ O Suite Print captura a tela, edita a imagem, grava vídeo e salva os últimos s
 | --- | --- |
 | **Captura** | Recorte uma área ou pegue a tela inteira por atalho, com temporizador. Funciona com jogos em tela cheia. |
 | **Editor** | Pincel com suavização, setas, retângulos, texto, imagens e borracha. Cada item continua editável até salvar. |
-| **Gravação** | Vídeo MP4 de 720p a 4K, a 30 ou 60 quadros por segundo, em H.264 ou HEVC, codificado pela GPU. |
+| **Gravação** | Vídeo MP4 de 720p a 4K, a 30 ou 60 quadros por segundo, em H.264, codificado pela GPU. |
 | **Replay** | Guarda sempre os últimos 5 a 120 segundos na memória. Um atalho salva o trecho sem interromper nada. |
 | **Som** | Som do computador ou só do jogo, com microfone opcional. |
 | **Idiomas** | Português, inglês, russo, chinês e japonês. |

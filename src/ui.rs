@@ -861,7 +861,7 @@ impl Ui {
         let icon = if icon.is_null() { app_icon() } else { icon };
         DrawIconEx(dc, self.u(RX), self.u(20), icon, self.u(44), self.u(44), 0, null_mut(), DI_NORMAL);
         self.text(RX + 56, 20, 220, 44, "Suite Print", 24, true, FG);
-        self.text_right(RX + RW - 60, 22, 60, 44, "2.1.2", SMALL, MUTED);
+        self.text_right(RX + RW - 60, 22, 60, 44, "2.1.3", SMALL, MUTED);
 
         // Capture is what the app is for, so it is the only tile always lit.
         let r = self.r(RX, 84, RW, 76);
@@ -992,7 +992,7 @@ impl Ui {
         self.row(y, s(48), Some(9), false);
         let area = self.r(LR - 56, y, 60, ROW);
         self.hits.push((11, area));
-        let on = a.cfg.quick;
+        let on = !a.cfg.quick;
         let track = match (on, area.inside(self.mouse)) {
             (true, false) => ACCENT,
             (true, true) => ACCENT_HOVER,
@@ -1023,7 +1023,8 @@ impl Ui {
         self.select(RATE, LR, y + 6, 170, &format!("{} Mb/s", c.rate), ink);
         y += ROW;
         self.row(y, l(3), Some(3), true);
-        self.segments(CODEC, y + 6, 85, ["H.264", "HEVC"], c.hevc as usize, ink);
+        // Only one format: it plays everywhere, and Windows has no HEVC decoder.
+        self.text_right(LR - 170, y, 170, ROW, "H.264", BODY, ink);
         y += ROW;
         self.row(y, l(4), Some(4), false);
         self.segments(RC, y + 6, 85, ["CBR", "VBR"], c.vbr as usize, ink);

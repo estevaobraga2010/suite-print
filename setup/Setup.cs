@@ -9,7 +9,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Suite Print Setup")]
 [assembly: AssemblyCompany("Estevão Braga")]
-[assembly: AssemblyVersion("2.1.2.0")]
+[assembly: AssemblyVersion("2.1.3.0")]
 
 class Setup : Form
 {
@@ -162,7 +162,7 @@ class Setup : Form
                 count++;
             }
             if(!hasMedia){ Directory.Move(Path.Combine(stage,"Media"),mediaRoot);addedMedia=true; }
-            using(var key=Registry.CurrentUser.OpenSubKey(Key,true)) key.SetValue("DisplayVersion","2.1.2");
+            using(var key=Registry.CurrentUser.OpenSubKey(Key,true)) key.SetValue("DisplayVersion","2.1.3");
             committed=true;
         }
         catch
@@ -224,7 +224,7 @@ class Setup : Form
                 key.SetValue("InstallLocation",dir);
                 key.SetValue("DisplayName",Product);
                 key.SetValue("Publisher","Estevão Braga");
-                key.SetValue("DisplayVersion","2.1.2");
+                key.SetValue("DisplayVersion","2.1.3");
                 key.SetValue("DisplayIcon",target);
                 key.SetValue("Desktop",desktop?1:0);
                 key.SetValue("UninstallString","\""+remover+"\" /remove");
@@ -298,7 +298,7 @@ class Setup : Form
         MaximizeBox=false;
         StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(650,482);
-        Place(new Label {Text="Suite Print 2.1.2, por Estevão Braga",ForeColor=Color.FromArgb(156,156,166)},28,22,500,27);
+        Place(new Label {Text="Suite Print 2.1.3, por Estevão Braga",ForeColor=Color.FromArgb(156,156,166)},28,22,500,27);
         Place(step,565,22,75,27);
         title.Font=new Font("Segoe UI",20,FontStyle.Bold);
         Place(title,26,61,600,45);
@@ -439,7 +439,7 @@ class Setup : Form
         { "The operation could not be completed.", "Não foi possível concluir a operação.", "Не удалось завершить операцию.", "操作未完成。", "操作を完了できませんでした。" },
         { "Use Browse to choose a parent folder. Setup adds a Suite Print subfolder.", "Escolha a pasta em Procurar. O instalador acrescenta a subpasta Suite Print.", "Выберите папку через «Обзор». Будет добавлена подпапка Suite Print.", "使用“浏览”选择父文件夹，安装程序将添加 Suite Print 子文件夹。", "「参照」で選んだ場所に Suite Print フォルダーを追加します。" },
         { "Update Suite Print", "Atualizar o Suite Print", "Обновить Suite Print", "更新 Suite Print", "Suite Print を更新" },
-        { "Version 2.1.2 keeps your screenshots, shortcut and settings.", "A versão 2.1.2 mantém suas capturas, o atalho e as preferências.", "Снимки и настройки сохранятся.", "保留截图、快捷键和设置。", "画像と設定は保持されます。" },
+        { "Version 2.1.3 keeps your screenshots, shortcut and settings.", "A versão 2.1.3 mantém suas capturas, o atalho e as preferências.", "Снимки и настройки сохранятся.", "保留截图、快捷键和设置。", "画像と設定は保持されます。" },
         { "Update", "Atualizar", "Обновить", "更新", "更新する" },
     };
 }

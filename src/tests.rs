@@ -913,7 +913,7 @@ fn render_ui() {
             // Every control that existed before the redesign must stay reachable.
             for id in [
                 1, 2, 4, 8, 9, 10, 11, 12, 13, 49, FOLDER, GAME, AUDIO, SIZE, FPS, RATE, LENGTH,
-                LESS, MORE, CODEC, RC, MIC, MICS,
+                LESS, MORE, RC, MIC, MICS,
             ]
             .into_iter()
             .chain(HELP_BASE..=HELP_LAST)
@@ -1400,6 +1400,12 @@ fn studio_hotkeys() {
         ] {
             assert_eq!(told.iter().filter(|t| **t == wanted).count(), 1, "{wanted:?}");
         }
+        use chime::Cue::*;
+        // The first press asked for a clip with the replay still off.
+        assert_eq!(app.studio.heard[..2], [Fail, ReplayOn]);
+        let mut rest = app.studio.heard[2..].to_vec();
+        assert_eq!(rest.pop(), Some(ReplayOff));
+        assert_eq!(rest, [RecOn, RecOff, Clip]);
         let files: Vec<_> = fs::read_dir(videos)
             .unwrap()
             .filter_map(Result::ok)
@@ -2090,7 +2096,7 @@ fn readme_images() {
             }
             // Factory settings, so that nothing personal shows up.
             let cfg = &mut a.studio.cfg;
-            (cfg.seconds, cfg.fps, cfg.rate, cfg.game, cfg.res, cfg.hevc, cfg.vbr) = record::Config::parse_prefs("");
+            (cfg.seconds, cfg.fps, cfg.rate, cfg.game, cfg.res, cfg.vbr) = record::Config::parse_prefs("");
             a.studio.hot.values = std::array::from_fn(bindings::Binding::default_for);
             a.studio.hot.register(null_mut());
             assert!((0..3).all(|i| a.studio.hot.active(i)), "close Suite Print first");

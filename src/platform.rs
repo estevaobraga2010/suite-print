@@ -28,6 +28,8 @@ pub struct Prefs {
     pub lang: usize,
     pub mods: u32,
     pub key: u32,
+    /// In games, save the whole screen at once. The window shows the opposite:
+    /// "select an area inside games".
     pub quick: bool,
     pub delay: u32,
 }

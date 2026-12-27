@@ -270,11 +270,11 @@ pub const WORDS: &[[&str; 5]] = &[
         "黒い画面です。ボーダーレスモードをお試しください。",
     ],
     [
-        "Full screen: save immediately without cropping",
-        "Em tela cheia, salvar direto sem recortar",
-        "На весь экран: сохранять без обрезки",
-        "全屏时直接保存，不裁剪",
-        "全画面時は切り取らずに保存",
+        "Select an area inside games",
+        "Selecionar área dentro do jogo",
+        "Выбирать область в игре",
+        "在游戏中选择区域",
+        "ゲーム内で範囲を選択",
     ],
 ];
 pub const EXTRA: &[[&str; 5]] = &[

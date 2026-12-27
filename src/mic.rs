@@ -339,7 +339,7 @@ mod tests {
         let (to, quit) = (line.clone(), stop.clone());
         let task = thread::spawn(move || {
             let mut out = Vec::new();
-            crate::record::sound(None, to, &mut out, quit).unwrap();
+            crate::record::sound(None, to, crate::record::Epoch::now(), &mut out, quit).unwrap();
             out
         });
         let turn = std::f64::consts::TAU * 1000. / 48000.;

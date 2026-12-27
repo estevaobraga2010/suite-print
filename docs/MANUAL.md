@@ -9,7 +9,7 @@
 ## Capturar e editar
 
 - O atalho inicial é **Ctrl + Shift + S**. Se o atalho estiver ocupado, selecione outra combinação e clique em **Salvar atalho**. As duas versões compartilham o atalho e a preferência de salvar diretamente.
-- Para recortar no CS2, deixe **Em tela cheia, salvar direto sem recortar** desligado. Use o atalho com o jogo em foco. O app congela a imagem primeiro. Arraste na imagem para abrir o editor. O jogo pode minimizar quando a seleção recebe o foco em tela cheia exclusiva.
+- **Selecionar área dentro do jogo** define o que o atalho faz em jogos em tela cheia. Ligado, o app congela a imagem e você arrasta para escolher a área; depois, o editor abre. Desligado, a tela inteira é salva direto em **Capturas**, sem sair do jogo. O jogo pode minimizar quando a seleção recebe o foco em tela cheia exclusiva.
 - **Espaço** seleciona a imagem inteira. **Esc** ou o botão direito cancela o recorte. O tamanho exibido durante a seleção corresponde aos pixels de origem, inclusive quando o monitor está esticando a imagem.
 - O **temporizador** permite abrir menus antes da captura. Para capturar imediatamente, escolha **Sem atraso**.
 - Em **Desenhar**, escolha ponta redonda, quadrada, marca-texto ou tracejado e a espessura, de 1 a 100 pixels: arraste a bolinha da barra, e um círculo acima dela mostra o tamanho real do pincel na tela. A roda do mouse sobre a barra ajusta de 1 em 1. Com um desenho selecionado, a barra muda a espessura dele. O botão com a onda define a **suavização**: nenhuma, leve, média ou forte. Traços próximos formam um desenho só: um clique seleciona o desenho inteiro, e dois cliques selecionam só o traço sob o mouse, para mover, mudar a cor ou excluir sem mexer no resto. **Separar traços** desfaz a união de vez.
@@ -24,7 +24,7 @@
 
 ## Vídeo e replay
 
-O vídeo é gerado pela GPU (NVIDIA NVENC) em H.264 ou HEVC, com áudio AAC estéreo, em MP4. Se a inicialização falhar, o programa avisa. Não há troca automática para um codificador de software.
+O vídeo é gerado pela GPU (NVIDIA NVENC) em H.264, com áudio AAC estéreo, em MP4. Se a inicialização falhar, o programa avisa. Não há troca automática para um codificador de software.
 
 Clique no atalho exibido à direita de **Gravar**, **Ativar replay** ou **Salvar clipe**. Pressione a nova combinação ou use os botões e a lista de teclas. Selecione **Salvar atalho** ou pressione **Enter**. Para desfazer a edição, pressione **Esc**. Para voltar ao atalho original daquela função, clique em **Padrão** e salve.
 
@@ -43,10 +43,11 @@ Os modos podem funcionar juntos e compartilham uma sessão de codificação. Par
 ### Tela e som
 
 - O vídeo inclui a **tela 1 inteira**, inclusive notificações e outras janelas que ficarem visíveis. A saída é 16:9, esticando quadros 4:3 sem adicionar barras. Se o próprio jogo já desenhar barras dentro da imagem, elas estarão no vídeo. Para evitar mudanças de modo no início, comece com o jogo já em tela cheia. O aplicativo usa duplicação da tela do Windows. Conteúdo protegido ou drivers incompatíveis podem impedir a captura.
-- **Desktop inteiro** usa a saída de áudio padrão do Windows.
+- **Desktop inteiro** grava o som de todos os programas, menos o do próprio Suite Print.
 - **Microfone** soma a sua voz ao som do vídeo e vem desligado. Clique no ícone para ligar (verde) ou mutar (risco vermelho), na janela ou no menu da bandeja, inclusive durante a gravação e o replay. Escolha o dispositivo na lista ao lado; a barra sobe quando a sua voz chega. O Suite Print só abre o microfone quando ele está ligado e a janela está visível ou há gravação ou replay.
 - Em **Selecionar jogo**, escolha o executável em execução, por exemplo **cs2.exe**. Outra opção é escolher **Só o jogo** com **Jogo em foco** e ligar a gravação ou o replay pelo atalho enquanto o jogo estiver em primeiro plano. O som fica vinculado àquele processo e seus filhos. Isso não limita a imagem à janela do jogo. Ao encerrar o processo, a gravação e o replay param. Se reiniciar o jogo, selecione o processo novamente.
-- Para mudar as opções, primeiro desligue a gravação e o replay. Escolha resolução, quadros por segundo, bitrate, formato e modo de taxa na seção **Vídeo**. Clique no nome de um ajuste para ver a explicação. O padrão inicial é 1080p60 a 12 Mb/s, com 30 segundos de replay. A taxa e a duração determinam o consumo de memória. Em resolução nativa, a imagem segue diretamente do DirectX para o NVENC. Quando o tamanho muda, o redimensionamento usa CPU e a codificação continua na GPU.
+- Para mudar as opções, primeiro desligue a gravação e o replay. Escolha resolução, quadros por segundo, bitrate e modo de taxa na seção **Vídeo**. Clique no nome de um ajuste para ver a explicação. O padrão inicial é 1080p60 a 12 Mb/s, com 30 segundos de replay. A taxa e a duração determinam o consumo de memória. Em resolução nativa, a imagem segue diretamente do DirectX para o NVENC. Quando o tamanho muda, o redimensionamento usa CPU e a codificação continua na GPU.
 - **Vídeos** abre a pasta de saída, localizada em **Videos** ao lado do executável portátil ou em **Vídeos\Suite Print** na edição instalada. Os arquivos ficam locais, sujeitos à sincronização que você configurar no Windows.
 - O aplicativo não usa as notificações do Windows. Início e fim da gravação, replay, arquivos salvos e falhas aparecem por instantes no canto inferior direito da janela, no máximo dois por vez. Com a janela fechada, o ícone da bandeja mostra um ponto vermelho (gravação) ou verde (replay).
+- **Sons:** o app toca um som curto ao começar e ao terminar a gravação, ao ligar e ao desligar o replay, ao salvar um clipe e quando algo falha. Assim você sabe o que aconteceu mesmo dentro do jogo. Esses sons não entram nos vídeos. O volume segue o do Suite Print no mixer do Windows.
 - Se um atalho estiver ocupado, use os botões ou o menu da bandeja. O Suite Print não altera as teclas de outros aplicativos.

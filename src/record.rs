@@ -11,13 +11,29 @@ use std::{
         Arc,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 const HIDDEN: u32 = 0x08000000;
 const PACKET: usize = 188;
 type Res<T> = Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+/// The instant both sound and picture count from. FFmpeg only takes the first
+/// picture some 300 ms after it starts, while the sound is already being kept:
+/// without a common zero the sound plays that much later than the picture.
+#[derive(Clone, Copy)]
+pub struct Epoch {
+    clock: Instant,
+    unix: u128,
+}
+impl Epoch {
+    pub fn now() -> Self {
+        Self {
+            clock: Instant::now(),
+            unix: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_micros()),
+        }
+    }
 }
 pub const RESOLUTIONS: [u32; 4] = [720, 1080, 1440, 2160];
 pub const BITRATES: [u32; 5] = [6, 12, 18, 24, 40];
@@ -32,7 +48,6 @@ pub struct Config {
     pub game: bool,
     pub pid: Option<u32>,
     pub res: u32,
-    pub hevc: bool,
     pub vbr: bool,
     /// Voice to add to the sound; silent while the microphone is off.
     pub mic: mic::Line,
@@ -40,7 +55,7 @@ pub struct Config {
     pub pattern: bool,
 }
 impl Config {
-    pub fn parse_prefs(text: &str) -> (u32, u32, u32, bool, u32, bool, bool) {
+    pub fn parse_prefs(text: &str) -> (u32, u32, u32, bool, u32, bool) {
         let mut fields = text
             .split_whitespace()
             .map(|x| x.parse::<u32>().unwrap_or(0));
@@ -59,9 +74,10 @@ impl Config {
             Some(n) if RESOLUTIONS.contains(&n) => n,
             _ => 1080,
         };
-        let hevc = fields.next() == Some(1);
+        // Up to 2.1.2 this field chose HEVC, which Windows cannot play by itself.
+        let _ = fields.next();
         let vbr = fields.next() != Some(0);
-        (seconds, fps, rate, game, res, hevc, vbr)
+        (seconds, fps, rate, game, res, vbr)
     }
     pub fn load(p: &Prefs) -> Self {
         let path = std::env::current_exe().unwrap();
@@ -85,7 +101,7 @@ impl Config {
             path.with_file_name("Videos")
         };
         let text = fs::read_to_string(p.dir.join("video.txt")).unwrap_or_default();
-        let (seconds, fps, rate, game, res, hevc, vbr) = Self::parse_prefs(&text);
+        let (seconds, fps, rate, game, res, vbr) = Self::parse_prefs(&text);
         Self {
             ff: path.with_file_name("Media").join("ffmpeg.exe"),
             folder: video_dir,
@@ -95,7 +111,6 @@ impl Config {
             game,
             pid: None,
             res,
-            hevc,
             vbr,
             mic: mic::Line::default(),
             #[cfg(test)]
@@ -128,20 +143,23 @@ impl Config {
     }
     pub fn prefs(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {}",
+            "{} {} {} {} {} 0 {}",
             self.seconds,
             self.fps,
             self.rate,
             self.game as u8,
             self.res,
-            self.hevc as u8,
             self.vbr as u8
         )
     }
-    fn encoder(&self, screen: (i32, i32), offset: f64) -> Command {
+    fn encoder(&self, screen: (i32, i32), offset: f64, epoch: Epoch) -> Command {
         let (w, h) = self.dimensions();
         let fps = self.fps;
         let mut source = format!("ddagrab=output_idx=0:framerate={fps}:draw_mouse=1:dup_frames=1");
+        // Shift every picture by the time the first one took to arrive. The fps filter
+        // below repeats that picture back to zero: `-shortest` stalls on a late start.
+        let align = format!(",setpts='if(eq(N,0),st(0,max(0,(RTCTIME-{})/1000000/TB)),0);PTS+ld(0)'", epoch.unix);
+        source += &align;
         // At native resolution Direct3D textures go straight into NVENC (zero-copy).
         // When scaling to 720p/2K/4K, fall back to fast_bilinear because ffmpeg's
         // scale_d3d11 rejects ddagrab texture pools on current Windows builds.
@@ -151,14 +169,9 @@ impl Config {
         }
         #[cfg(test)]
         if self.pattern {
-            source = format!("testsrc2=s=640x480:r={fps},drawtext=fontfile='C\\:/Windows/Fonts/arial.ttf':text='%{{pts}}':fontsize=45:fontcolor=white:box=1:boxcolor=black:x=120:y=200,realtime,scale={w}:{h},format=nv12");
+            source = format!("testsrc2=s=640x480:r={fps},drawtext=fontfile='C\\:/Windows/Fonts/arial.ttf':text='%{{pts}}':fontsize=45:fontcolor=white:box=1:boxcolor=black:x=120:y=200,realtime,scale={w}:{h},format=nv12") + &align;
         }
         let mut cmd = command(&self.ff);
-        let codec = if self.hevc {
-            "hevc_nvenc"
-        } else {
-            "h264_nvenc"
-        };
         let target = format!("{}M", self.rate);
         let peak_mbps = (self.rate * 3 / 2).max(self.rate + 4);
         let peak = format!("{peak_mbps}M");
@@ -177,13 +190,13 @@ impl Config {
             "-i",
             "pipe:0",
             "-filter_complex",
-            &format!("{source},fps={fps},setsar=1[v]"),
+            &format!("{source},fps={fps}:start_time=0,setsar=1[v]"),
             "-map",
             "[v]",
             "-map",
             "0:a",
             "-c:v",
-            codec,
+            "h264_nvenc",
         ]);
         if self.vbr {
             cmd.args([
@@ -280,6 +293,7 @@ pub fn start(cfg: Config, rec: bool, replay: bool) -> Job {
 pub fn sound(
     pid: Option<u32>,
     mic: mic::Line,
+    epoch: Epoch,
     mut pipe: impl Write,
     stop: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -288,7 +302,12 @@ pub fn sound(
     let mut client = if let Some(pid) = pid {
         AudioClient::new_application_loopback_client(pid, true)?
     } else {
-        get_default_device(&Direction::Render)?.get_iaudioclient()?
+        // Everything but this process, so that its own chimes stay out of the
+        // video. A Windows without this mode records them too.
+        match AudioClient::new_application_loopback_client(std::process::id(), false) {
+            Ok(client) => client,
+            Err(_) => get_default_device(&Direction::Render)?.get_iaudioclient()?,
+        }
     };
     let fmt = WaveFormat::new(32, 32, &SampleType::Float, 48000, 2, None);
     client.initialize_client(
@@ -304,14 +323,18 @@ pub fn sound(
     client.start_stream()?;
     let mut data = vec![0u8; 48000 * 8];
     let mut gap = [0u8; 3840];
+    let base = epoch.clock;
+    let elapsed = || (base.elapsed().as_micros() * 48 / 1000) as u64;
+    // Silence for the time it took to get here, so that the first sound falls
+    // at the moment it was heard.
+    let mut sent = elapsed();
+    pipe.write_all(&vec![0u8; sent as usize * 8])?;
     mic.flush();
-    let base = Instant::now();
-    let mut sent = 0u64;
     while !stop.load(Ordering::Relaxed) {
         let _ = event.wait_for_event(20);
         // WASAPI may deliver no packets while the render device is idle. Advance
         // the PCM clock with silence, keeping a small allowance for device jitter.
-        let now = (base.elapsed().as_micros() * 48 / 1000) as u64;
+        let now = elapsed();
         while capture.get_next_packet_size()?.unwrap_or(0) > 0 {
             let (frames, flags) = capture.read_from_device(&mut data)?;
             if frames == 0 {
@@ -348,8 +371,9 @@ struct Encoder {
 }
 impl Encoder {
     fn open(cfg: &Config, screen: (i32, i32), offset: f64) -> Res<Self> {
+        let epoch = Epoch::now();
         let mut child = cfg
-            .encoder(screen, offset)
+            .encoder(screen, offset, epoch)
             .spawn()
             .map_err(|e| format!("FFmpeg: {e}"))?;
         let pipe = child.stdin.take().unwrap();
@@ -358,7 +382,7 @@ impl Encoder {
         let stop = Arc::new(AtomicBool::new(false));
         let quit = stop.clone();
         let (pid, mic) = (cfg.pid, cfg.mic.clone());
-        let feed = thread::spawn(move || sound(pid, mic, pipe, quit).map_err(err));
+        let feed = thread::spawn(move || sound(pid, mic, epoch, pipe, quit).map_err(err));
         let errors = thread::spawn(move || {
             let mut last = VecDeque::new();
             let mut buf = [0; 2048];
@@ -611,7 +635,7 @@ impl Recording {
         })
     }
 }
-fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>, hevc: bool) -> Res<PathBuf> {
+fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>) -> Res<PathBuf> {
     let mp4 = path.with_extension("mp4");
     let tmp = mp4.with_extension("partial.mp4");
     let mut cmd = command(ff);
@@ -644,9 +668,6 @@ fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>, hevc: bool) -> Res
         "-movflags",
         "+faststart",
     ]);
-    if hevc {
-        cmd.args(["-tag:v", "hvc1"]);
-    }
     cmd.arg(&tmp)
         .stderr(Stdio::piped())
         .stdout(Stdio::null());
@@ -693,9 +714,8 @@ fn finish(
     }
     let tx = notify.clone();
     let ff = cfg.ff.clone();
-    let hevc = cfg.hevc;
     workers.push(thread::spawn(move || {
-        let result = export(&ff, rec.path.clone(), None, hevc);
+        let result = export(&ff, rec.path.clone(), None);
         let _ = tx.send(match result {
             Ok(p) => Event::Saved(p),
             Err(e) => Event::Fail(format!("{e} • original: {}", rec.path.display())),
@@ -797,10 +817,9 @@ fn run(
                             let snapshot = ring.snapshot(cfg.seconds);
                             let path = filename(&cfg, true);
                             let ff = cfg.ff.clone();
-                            let hevc = cfg.hevc;
                             let tx = notify.clone();
                             workers.push(thread::spawn(move || {
-                                let _ = tx.send(match export(&ff, path, Some(snapshot), hevc) {
+                                let _ = tx.send(match export(&ff, path, Some(snapshot)) {
                                     Ok(p) => Event::Saved(p),
                                     Err(e) => Event::Fail(e),
                                 });
@@ -909,19 +928,19 @@ mod tests {
     fn config_compat_and_estimate() {
         assert_eq!(
             Config::parse_prefs("45 30 24 1 1"),
-            (45, 30, 24, true, 720, false, true)
+            (45, 30, 24, true, 720, true)
         );
         assert_eq!(
             Config::parse_prefs("30 60 12 0 0"),
-            (30, 60, 12, false, 1080, false, true)
+            (30, 60, 12, false, 1080, true)
         );
         assert_eq!(
             Config::parse_prefs("60 60 40 0 1440 1 1"),
-            (60, 60, 40, false, 1440, true, true)
+            (60, 60, 40, false, 1440, true)
         );
         assert_eq!(
             Config::parse_prefs("15 60 40 1 2160 1 0"),
-            (15, 60, 40, true, 2160, true, false)
+            (15, 60, 40, true, 2160, false)
         );
         let mut c = Config::load(&Prefs::load());
         c.seconds = 30;
@@ -1059,15 +1078,55 @@ mod audio_check {
         }
     }
     #[test]
-    #[ignore = "two short calibration tones with an external test player"]
+    #[ignore = "plays two of the app's own chimes"]
+    fn chimes_are_heard() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let quit = stop.clone();
+        let task = thread::spawn(move || {
+            let mut data = Vec::new();
+            sound(Some(std::process::id()), mic::Line::default(), Epoch::now(), &mut data, quit).unwrap();
+            data
+        });
+        for cue in [chime::Cue::RecOn, chime::Cue::Clip] {
+            thread::sleep(Duration::from_millis(700));
+            cue.play();
+        }
+        thread::sleep(Duration::from_millis(900));
+        stop.store(true, Ordering::Relaxed);
+        let data = task.join().unwrap();
+        let loud: Vec<f32> = data
+            .chunks_exact(48000 / 10 * 8)
+            .map(|p| p.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap()).abs()).fold(0., f32::max))
+            .collect();
+        println!("loudness every 0.1 s: {loud:.2?}");
+        assert!(loud.iter().cloned().fold(0., f32::max) > 0.02);
+    }
+    #[test]
+    #[ignore = "two quiet tones for a few seconds, one of them from PowerShell"]
     fn audio_sources() {
         play();
+        let other = std::env::current_dir().unwrap().join("target/qa/other.wav");
+        // Started by WMI: a child of this process would be left out with it.
+        // It ends by itself.
+        let script = format!(
+            "$c='powershell.exe -NoProfile -WindowStyle Hidden -Command \"(New-Object Media.SoundPlayer ''{}'').PlayLooping(); Start-Sleep 8\"'; \
+             $s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{{ShowWindow=[uint16]0}}; \
+             exit (Invoke-CimMethod Win32_Process Create -Arguments @{{CommandLine=$c;ProcessStartupInformation=$s}}).ReturnValue",
+            other.display()
+        );
+        let begun = Command::new("powershell.exe")
+            .creation_flags(HIDDEN)
+            .args(["-NoProfile", "-Command", &script])
+            .status()
+            .unwrap();
+        assert!(begun.success());
+        thread::sleep(Duration::from_millis(2500));
         for pid in [None, Some(std::process::id())] {
             let stop = Arc::new(AtomicBool::new(false));
             let quit = stop.clone();
             let thread = thread::spawn(move || {
                 let mut data = Vec::new();
-                sound(pid, mic::Line::default(), &mut data, quit).unwrap();
+                sound(pid, mic::Line::default(), Epoch::now(), &mut data, quit).unwrap();
                 data
             });
             thread::sleep(Duration::from_millis(1500));
@@ -1093,11 +1152,11 @@ mod audio_check {
                 "Game-only={} 440Hz={a:.3} other-process 660Hz={b:.3}",
                 pid.is_some()
             );
-            assert!(a > 0.01);
             if pid.is_some() {
-                assert!(b < a * 0.04);
+                assert!(a > 0.01 && b < a * 0.04);
             } else {
-                assert!(b > 0.01);
+                // The whole desktop, except this process and its chimes.
+                assert!(b > 0.01 && a < b * 0.04);
             }
         }
     }
@@ -1184,5 +1243,167 @@ mod rolling_tests {
         }
         job.handle.join().unwrap();
         assert_eq!(count, 2);
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    const EVERY: f64 = 1.3;
+    const LONG: f64 = 0.1;
+    fn lit(t: f64) -> bool {
+        t > 0. && t % EVERY < LONG
+    }
+    /// A very quiet tone, heard by the app through the loopback of this process.
+    fn beeps(zero: Instant, stop: &AtomicBool) -> Result<(), Box<dyn std::error::Error>> {
+        use wasapi::*;
+        initialize_mta().ok()?;
+        let mut client = get_default_device(&Direction::Render)?.get_iaudioclient()?;
+        let fmt = WaveFormat::new(32, 32, &SampleType::Float, 48000, 2, None);
+        let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 0 };
+        client.initialize_client(&fmt, &Direction::Render, &mode)?;
+        let event = client.set_get_eventhandle()?;
+        let render = client.get_audiorenderclient()?;
+        client.start_stream()?;
+        while !stop.load(Ordering::Relaxed) {
+            let room = client.get_available_space_in_frames()? as usize;
+            let queued = client.get_current_padding()? as f64 / 48000.;
+            let from = zero.elapsed().as_secs_f64() + queued;
+            let data: Vec<u8> = (0..room)
+                .flat_map(|i| {
+                    let t = from + i as f64 / 48000.;
+                    let on = if lit(t) { 0.004 } else { 0. };
+                    let v = ((t * 1000. * std::f64::consts::TAU).sin() * on) as f32;
+                    [v.to_le_bytes(), v.to_le_bytes()].concat()
+                })
+                .collect();
+            render.write_to_device(room, &data, None)?;
+            let _ = event.wait_for_event(100);
+        }
+        client.stop_stream()?;
+        Ok(())
+    }
+    /// A small square in the corner of the screen, white while the tone plays.
+    unsafe fn flashes(zero: Instant, stop: &AtomicBool) {
+        let h = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            wide("STATIC").as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            64,
+            64,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!h.is_null());
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+        let dc = GetDC(h);
+        while !stop.load(Ordering::Relaxed) {
+            let on = lit(zero.elapsed().as_secs_f64());
+            fill(dc, R(0, 0, 64, 64), if on { 0xffffff } else { 0 });
+            GdiFlush();
+            thread::sleep(Duration::from_millis(3));
+        }
+        ReleaseDC(h, dc);
+        DestroyWindow(h);
+    }
+    fn decode(ff: &Path, file: &Path, args: &[&str]) -> Vec<u8> {
+        let out = command(ff).arg("-i").arg(file).args(args).arg("-").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    }
+    /// Moments, in seconds, when the level rises above half of its peak.
+    fn rises(level: &[f32], step: f64) -> Vec<f64> {
+        let half = level.iter().cloned().fold(0., f32::max) / 2.;
+        let mut found: Vec<f64> = vec![];
+        for i in 1..level.len() {
+            let t = i as f64 * step;
+            if level[i] > half && level[i - 1] <= half && found.last().is_none_or(|p| t - p > 0.6) {
+                found.push(t);
+            }
+        }
+        found
+    }
+    /// How late the sound is, in milliseconds, at each flash.
+    fn lag(ff: &Path, file: &Path) -> Vec<f64> {
+        let video = decode(ff, file, &["-map", "0:v:0", "-vf", "fps=60:start_time=0,crop=32:32:16:16,scale=1:1:flags=area,format=gray", "-f", "rawvideo"]);
+        let audio = decode(ff, file, &["-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "48000", "-f", "f32le"]);
+        let light: Vec<f32> = video.iter().map(|v| *v as f32).collect();
+        assert!(light.iter().cloned().fold(0., f32::max) > 150., "the square is not visible on screen 1");
+        let level: Vec<f32> = audio
+            .chunks_exact(48 * 4)
+            .map(|ms| ms.chunks_exact(4).map(|s| f32::from_le_bytes(s.try_into().unwrap()).abs()).fold(0., f32::max))
+            .collect();
+        let (seen, heard) = (rises(&light, 1. / 60.), rises(&level, 0.001));
+        seen.iter()
+            .filter_map(|s| {
+                let near = heard.iter().map(|h| (h - s) * 1000.).min_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+                (near.abs() < 600.).then_some(near)
+            })
+            .collect()
+    }
+    #[test]
+    #[ignore = "small flashing square on screen 1, very quiet tone and NVENC"]
+    fn sound_matches_picture() {
+        // The two paths of a picture: straight to the encoder, and resized.
+        for res in [1080, 720] {
+            measure(res);
+        }
+    }
+    fn measure(res: u32) {
+        let mut c = Config::load(&Prefs::load());
+        c.ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
+        c.folder = std::env::current_dir().unwrap().join("target/qa/sync");
+        (c.seconds, c.fps, c.rate, c.res) = (5, 60, 12, res);
+        c.game = true;
+        c.pid = Some(std::process::id());
+        let ff = c.ff.clone();
+        let stop = AtomicBool::new(false);
+        let zero = Instant::now();
+        let files = thread::scope(|s| {
+            s.spawn(|| beeps(zero, &stop).unwrap());
+            s.spawn(|| unsafe { flashes(zero, &stop) });
+            thread::sleep(Duration::from_millis(400));
+            let job = start(c, true, true);
+            let mut files = vec![];
+            let mut asked = false;
+            let mut fault = None;
+            while let Ok(e) = job.rx.recv_timeout(Duration::from_secs(12)) {
+                match e {
+                    Event::Buffer(_, 8) if !asked => {
+                        asked = true;
+                        job.tx.send(Action::Clip).unwrap();
+                        job.tx.send(Action::Set(false, true)).unwrap();
+                    }
+                    Event::Saved(p) => {
+                        files.push(p);
+                        if files.len() == 2 {
+                            job.tx.send(Action::Exit).unwrap();
+                        }
+                    }
+                    Event::Fail(e) => fault = Some(e),
+                    Event::Stopped => break,
+                    _ => {}
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            assert!(fault.is_none(), "{fault:?}");
+            files
+        });
+        assert_eq!(files.len(), 2);
+        let late: Vec<Vec<f64>> = files.iter().map(|f| lag(&ff, f)).collect();
+        for (f, l) in files.iter().zip(&late) {
+            let shown: Vec<i32> = l.iter().map(|v| *v as i32).collect();
+            println!("{res}p {}: sound late by {shown:?} ms", f.file_name().unwrap().to_string_lossy());
+            let _ = fs::remove_file(f);
+        }
+        for l in late {
+            assert!(l.len() >= 3, "too few flashes: {l:?}");
+            assert!(l.iter().all(|v| v.abs() <= 60.), "{l:?}");
+        }
     }
 }

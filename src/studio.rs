@@ -1,4 +1,5 @@
 use super::*;
+use chime::Cue;
 use record::{Action, Config, Event, Job};
 use std::time::Instant;
 pub const REC: usize = 101;
@@ -13,7 +14,6 @@ pub const RATE: usize = 109;
 pub const LENGTH: usize = 110;
 pub const LESS: usize = 111;
 pub const MORE: usize = 112;
-pub const CODEC: usize = 113;
 pub const RC: usize = 114;
 pub const MIC: usize = 115;
 pub const MICS: usize = 116;
@@ -41,6 +41,9 @@ pub struct Studio {
     pub exit: bool,
     /// What the window should announce.
     pub news: Vec<News>,
+    /// Tests note the sounds instead of playing them.
+    #[cfg(test)]
+    pub heard: Vec<Cue>,
 }
 fn label(i: usize, lang: usize) -> &'static str {
     const TEXT: &[[&str; 5]] = &[
@@ -314,6 +317,8 @@ impl Studio {
             lang: p.lang,
             exit: false,
             news: vec![],
+            #[cfg(test)]
+            heard: vec![],
         }
     }
 
@@ -367,6 +372,12 @@ impl Studio {
         let title = self.s(title).into();
         self.news.push(News { topic, title, detail });
     }
+    fn cue(&mut self, cue: Cue) {
+        #[cfg(test)]
+        self.heard.push(cue);
+        #[cfg(not(test))]
+        cue.play();
+    }
     /// Keeps the microphone open only while it is on and either its meter is
     /// `seen` or a session is running. Returns whether it is open.
     pub fn hear(&mut self, seen: bool) -> bool {
@@ -381,6 +392,12 @@ impl Studio {
     }
     /// Announces recording or replay, whichever has just changed.
     fn switched(&mut self, id: usize) {
+        self.cue(match (id, self.rec, self.replay) {
+            (REC, true, _) => Cue::RecOn,
+            (REC, false, _) => Cue::RecOff,
+            (_, _, true) => Cue::ReplayOn,
+            _ => Cue::ReplayOff,
+        });
         match (id, self.rec, self.replay) {
             (REC, true, _) => self.report(Topic::Rec, 30, String::new()),
             (REC, false, _) => self.report(Topic::Rec, 31, self.s(16).into()),
@@ -423,16 +440,19 @@ impl Studio {
                     self.tell(h, format!("{} • {name}", self.s(22)), false);
                     if name.starts_with("Clip") {
                         self.report(Topic::Clip, 36, name);
+                        self.cue(Cue::Clip);
                     } else {
                         self.report(Topic::Rec, 32, name);
                     }
                 }
                 Event::Fail(e) => {
                     self.report(Topic::Fail, 37, e.clone());
+                    self.cue(Cue::Fail);
                     self.tell(h, e, true);
                 }
                 Event::Info(e) => {
                     self.report(Topic::Fail, 38, e.clone());
+                    self.cue(Cue::Fail);
                     self.tell(h, e, false);
                 }
                 Event::Stopped => {
@@ -495,6 +515,7 @@ impl Studio {
         if id == CLIP {
             if !self.replay {
                 self.tell(h, self.s(18).into(), true);
+                self.cue(Cue::Fail);
                 return;
             }
             if let Some(j) = &self.running {
@@ -516,6 +537,7 @@ impl Studio {
                     };
                     let Some((pid, _)) = choice else {
                         self.tell(h, self.s(19).into(), true);
+                        self.cue(Cue::Fail);
                         return;
                     };
                     self.cfg.pid = Some(pid);
@@ -559,7 +581,6 @@ impl Studio {
             SIZE => {}
             FPS => self.cfg.fps = 90 - self.cfg.fps,
             RATE => {}
-            CODEC => self.cfg.hevc = !self.cfg.hevc,
             RC => self.cfg.vbr = !self.cfg.vbr,
             LENGTH => {}
             LESS => self.cfg.seconds = (self.cfg.seconds - 1).max(5),
