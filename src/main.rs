@@ -76,6 +76,10 @@ const ERASER: usize = 60;
 const SMOOTHING: usize = 61;
 const RUBBER: usize = 62;
 const SPLIT: usize = 63;
+/// Size of the brush or eraser: the slider, and one step less or more.
+const SIZE_BAR: usize = 33;
+const SIZE_LESS: usize = 32;
+const SIZE_MORE: usize = 34;
 const FONT_SIZES: [i32; 20] = [
     8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 120, 160, 200, 300,
 ];
@@ -186,6 +190,8 @@ struct App {
     toast_id: usize,
     /// Control held down by the left button, and the last one pressed.
     pressed: usize,
+    /// Where the ball of the size slider was taken, from its middle.
+    grip: f32,
     tapped: Option<(usize, std::time::Instant)>,
     stage: ui::Stage,
     /// The level of the microphone is being refreshed.
@@ -193,7 +199,7 @@ struct App {
 }
 /// Controls that open a menu react on press; everything else on release.
 fn opens_menu(id: usize) -> bool {
-    matches!(id, SIZE | RATE | GAME | LENGTH | MICS | KEY_MENU | TEXT_SIZE | SMOOTHING | RUBBER | 8 | 10 | 31 | 33 | 35)
+    matches!(id, SIZE | RATE | GAME | LENGTH | MICS | KEY_MENU | TEXT_SIZE | SMOOTHING | RUBBER | 8 | 10 | 31 | 35)
 }
 /// Windows setting "animate controls and elements inside windows".
 unsafe fn reduced_motion() -> bool {
@@ -229,6 +235,7 @@ impl App {
             doc: None,
             pan: None,
             press: None,
+            grip: 0.,
             input: null_mut(),
             input_font: null_mut(),
             text_at: (0, 0),
@@ -622,11 +629,6 @@ impl App {
                 if let Some(d) = self.doc.as_mut() {
                     d.style = chosen;
                     d.restyle();
-                }
-            }
-            33 => {
-                if let Some(d) = self.doc.as_mut() {
-                    d.resize_tool(chosen as i32);
                 }
             }
             SMOOTHING | RUBBER => {
@@ -1039,15 +1041,10 @@ impl App {
                 self.open_popup(RUBBER, items, active);
                 return;
             }
-            32 | 34 => d.resize_tool(d.tool_size() + if id == 34 { 1 } else { -1 }),
-            33 => {
-                let items: Vec<_> = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 30, 40, 50, 70, 100]
-                    .into_iter()
-                    .map(|n| (n, format!("{n} px")))
-                    .collect();
-                let active = d.tool_size() as usize;
-                self.open_popup(33, items, active);
-                return;
+            SIZE_LESS | SIZE_MORE => {
+                d.resize_tool(d.tool_size() + if id == SIZE_MORE { 1 } else { -1 });
+                // The circle shows up for a moment.
+                self.stage.motion.kick((Part::Size, 0), 900.);
             }
             35 => {
                 self.open_picker();
@@ -1069,6 +1066,20 @@ impl App {
             }
             _ => {}
         }
+        self.redraw();
+    }
+    /// Follows the mouse with the size slider. Taken by the ball, it does not
+    /// jump; pressed elsewhere, the ball goes there.
+    unsafe fn size_drag(&mut self, x: i32, first: bool) {
+        let Some(r) = self.hits.iter().find(|h| h.0 == SIZE_BAR).map(|h| h.1) else { return };
+        let (from, len) = ui::track(r, self.scale);
+        let Some(d) = self.doc.as_mut() else { return };
+        if first {
+            let off = x as f32 - (from + len * ui::size_place(d.tool_size(), d.least()));
+            self.grip = if off.abs() <= 11. * self.scale as f32 { off } else { 0. };
+            d.sizing = Some(false);
+        }
+        d.size_to(ui::size_at((x as f32 - self.grip - from) / len, d.least()));
         self.redraw();
     }
     unsafe fn mouse_event(&mut self, msg: u32, p: P) {
@@ -1113,8 +1124,14 @@ impl App {
             if self.pressed == FONT_BAR && msg == WM_MOUSEMOVE {
                 self.picker_drag(p.1);
             }
+            if self.pressed == SIZE_BAR && msg == WM_MOUSEMOVE {
+                self.size_drag(p.0, false);
+            }
             if msg == WM_LBUTTONUP {
                 let id = std::mem::take(&mut self.pressed);
+                if let Some(d) = self.doc.as_mut() {
+                    d.size_end();
+                }
                 ReleaseCapture();
                 self.redraw();
                 if id == hit {
@@ -1134,6 +1151,9 @@ impl App {
             }
             if hit == FONT_BAR {
                 self.picker_drag(p.1);
+            }
+            if hit == SIZE_BAR && self.input.is_null() {
+                self.size_drag(p.0, true);
             }
             if hit != 0 {
                 self.tapped = Some((hit, std::time::Instant::now()));
@@ -1178,7 +1198,9 @@ impl App {
                 let at = d.free(p, v);
                 let mine = d.on_selected(at);
                 let busy = d.selected.is_some() || d.top(at).is_some();
-                if d.tool.draws() && !mine && busy {
+                if msg == WM_LBUTTONDBLCLK && d.tool == Tool::Pen && d.isolate(at) {
+                    SetCapture(self.hwnd);
+                } else if d.tool.draws() && !mine && busy {
                     self.press = Some(p);
                     SetCapture(self.hwnd);
                 } else if d.top(at).is_some_and(|i| d.layers[i].tool != d.tool)
@@ -1401,6 +1423,7 @@ impl App {
                 self.pressed = 0;
                 if let Some(d) = self.doc.as_mut() {
                     d.finish();
+                    d.size_end();
                 }
                 self.redraw();
             }
@@ -1415,7 +1438,9 @@ impl App {
             WM_MOUSEWHEEL if self.picker.is_some() => self.picker_wheel((w >> 16) as i16 > 0),
             WM_MOUSEWHEEL if self.mode == Mode::Editor => {
                 let (area, p, closer) = (self.area(), self.mouse, (w >> 16) as i16 > 0);
-                if !area.inside(p) {
+                if self.hit(p) == SIZE_BAR {
+                    self.action(if closer { SIZE_MORE } else { SIZE_LESS });
+                } else if !area.inside(p) {
                     self.action(if closer { 38 } else { 36 });
                 } else if self.input.is_null() && self.dialog.is_none() {
                     if let Some(d) = self.doc.as_mut() {
@@ -1519,7 +1544,7 @@ fn dragging() -> bool {
         let app = a.try_borrow();
         app.is_ok_and(|a| {
             let app = a.as_ref();
-            app.is_some_and(|a| a.pan.is_some() || a.doc.as_ref().is_some_and(|d| d.drag.is_some()))
+            app.is_some_and(|a| a.pan.is_some() || a.doc.as_ref().is_some_and(|d| d.drag.is_some() || d.sizing.is_some()))
         })
     })
 }

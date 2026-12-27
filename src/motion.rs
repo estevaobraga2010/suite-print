@@ -30,12 +30,16 @@ pub enum Part {
     Guide,
     Badge,
     Trash,
+    /// The size slider and the circle over it.
+    Size,
     // One-shot effects started with `kick`.
     Shake,
     Flash,
     Done,
     Cap,
     Pop,
+    /// Something was selected (0) or let go (1).
+    Pick,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Curve {

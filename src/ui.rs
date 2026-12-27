@@ -56,6 +56,20 @@ const HEAD: i32 = 46;
 const ROW: i32 = 48;
 const CTL: i32 = 36;
 
+/// Left end and length of the line of the size slider drawn at `r`.
+pub fn track(r: R, scale: f64) -> (f32, f32) {
+    let k = scale as f32;
+    (r.0 as f32 + 18. * k, r.2 as f32 - (18. + 66.) * k)
+}
+/// Size at a point of the slider, from 0 to 1. Small sizes, where one pixel
+/// matters most, get more room.
+pub fn size_at(t: f32, least: i32) -> i32 {
+    let t = t.clamp(0., 1.);
+    least + ((100 - least) as f32 * t * t).round() as i32
+}
+pub fn size_place(n: i32, least: i32) -> f32 {
+    ((n - least).max(0) as f32 / (100 - least) as f32).sqrt().min(1.)
+}
 /// Entries of a menu: `n` texts in a row.
 pub fn words(from: usize, n: usize, lang: usize) -> Vec<(usize, String)> {
     (0..n).map(|i| (i, TEXT[from + i][lang].to_string())).collect()
@@ -136,6 +150,13 @@ const TEXT: &[[&str; 5]] = &[
         "ドラッグで描画、Shift でまっすぐ。描いた物をクリックで編集。",
     ],
     ["Style", "Estilo", "Стиль", "样式", "スタイル"],
+    [
+        "Drag to move, Delete removes. Double-click a line to take only that one.",
+        "Arraste para mover, Delete remove. Dois cliques em um traço pegam só ele.",
+        "Перетащите, Delete удаляет. Двойной щелчок по линии выделяет только её.",
+        "拖动移动，Delete 删除。双击某条线只选中该线。",
+        "ドラッグで移動、Delete で削除。線をダブルクリックするとその線だけ選択。",
+    ],
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -197,6 +218,10 @@ pub struct Stage {
     /// Scaled picture of the editor, reused until the document or view changes.
     canvas: Option<((usize, R, R), Surface)>,
     float: Option<Float>,
+    /// What is selected (layer and line of it), and what was until a moment ago.
+    chosen: Option<(usize, Option<usize>)>,
+    mark: Option<Rc<Mark>>,
+    leaving: Option<Rc<Mark>>,
 }
 /// The editor without the picture being moved: what is below it and, if there
 /// is anything above, that drawn over black and over white.
@@ -212,12 +237,18 @@ impl Stage {
             layers: Default::default(),
             canvas: None,
             float: None,
+            chosen: None,
+            mark: None,
+            leaving: None,
         }
     }
     pub fn clear(&mut self) {
         self.layers = Default::default();
         self.canvas = None;
         self.float = None;
+        self.chosen = None;
+        self.mark = None;
+        self.leaving = None;
     }
 }
 /// A control being drawn: its area, what was under it, press depth and shake.
@@ -1242,13 +1273,16 @@ impl Ui {
                 self.stage.canvas = Some((key, s));
             }
         }
+        let fresh = self.choose(d);
         let saved = SaveDC(dc);
         IntersectClipRect(dc, 0, band.1, self.w, band.1 + band.3);
         if let Some((mark, lift, alpha)) = &float {
             self.moving(d, mark, v, band, *lift, *alpha);
             self.guides(d, v, band);
+            self.let_go(d, v);
             if d.selected.is_some() {
-                self.handles(d, mark, v, *lift, *alpha);
+                self.glow(d, mark, v, fresh);
+                self.handles(d, mark, v, *lift, *alpha, fresh);
             }
         } else {
             match &self.stage.canvas {
@@ -1256,8 +1290,10 @@ impl Ui {
                 None => d.composed.draw(dc, v),
             }
             self.guides(d, v, band);
+            self.let_go(d, v);
             if let Some(m) = d.selected.and_then(|i| d.layers.get(i)) {
-                self.handles(d, m, v, 0., 1.);
+                self.glow(d, m, v, fresh);
+                self.handles(d, m, v, 0., 1., fresh);
             }
         }
         if d.tool == Tool::Eraser && area.inside(self.mouse) && v.inside(self.mouse) {
@@ -1287,6 +1323,7 @@ impl Ui {
                 Tool::Text => s(if d.selected.is_some() { 32 } else { 29 }),
                 Tool::Image => "",
                 Tool::Eraser => l(36),
+                _ if d.joined() => l(39),
                 _ => l(if d.selected.is_some() { 35 } else { 37 }),
             }
         };
@@ -1344,11 +1381,13 @@ impl Ui {
             self.select(RUBBER, x + 230, y, 230, l(27 + d.whole as usize), FG);
             x += 238;
         }
+        let mut ball = None;
         if d.tool.draws() || d.tool == Tool::Eraser {
-            let px = format!("{} px", d.tool_size());
-            self.stepper([32, 33, 34], x, y, 148, &px, true, FG);
-            tips.push((33, s(17).into()));
-            x += 156;
+            // Longer where there is room.
+            let wide = (148 + w - 890).clamp(148, 240);
+            ball = Some(self.size_bar(d, self.r(x, y, wide, CTL)));
+            tips.push((SIZE_BAR, s(17).into()));
+            x += wide + 8;
             if d.tool == Tool::Pen && d.selected.is_none() {
                 // The wave stands for the name, which the tooltip gives in full.
                 self.surface_btn(SMOOTHING, self.r(x, y, 126, CTL), Look::Normal);
@@ -1417,8 +1456,102 @@ impl Ui {
             self.btn(40, x + 348, y + 208, 122, 40, s(38), Look::Primary);
         } else {
             let free = a.popup.is_none() && a.picker.is_none() && a.dialog.is_none() && d.drag.is_none();
-            self.tooltip(if free { &tips } else { &[] });
+            let sizing = d.sizing.is_some() || self.stage.motion.pulse((Part::Size, 0)).is_some();
+            self.tooltip(if free && !sizing { &tips } else { &[] });
+            if let Some(at) = ball {
+                self.size_circle(d, at, v.2 as f32 / d.base.w as f32, sizing, self.u(foot - 36));
+            }
         }
+    }
+    /// Slider for the size of the brush or eraser. Returns the middle of the ball.
+    unsafe fn size_bar(&mut self, d: &Doc, r: R) -> f32 {
+        self.hits.push((SIZE_BAR, r));
+        let k = self.scale as f32;
+        let held = d.sizing.is_some();
+        let hot = held || r.inside(self.mouse);
+        let face = self.ink(Part::Fill, SIZE_BAR, if hot { CONTROL_HOVER } else { CONTROL });
+        round_argb(self.dc, r, self.u(RADIUS), face, 0);
+        let (from, len) = track(r, self.scale);
+        // Just enough delay to glide between whole pixels.
+        let place = size_place(d.tool_size(), d.least());
+        let t = self.stage.motion.to((Part::Slide, SIZE_BAR), place, 90., Curve::Out);
+        let (x, y) = (from + len * t, r.1 as f32 + r.3 as f32 / 2.);
+        let line = |w: f32| (from - 2.5 * k, y - 2.5 * k, w + 5. * k, 5. * k);
+        self.blob(line(len), 2.5 * k, 0xff00_0000 | FAINT);
+        self.blob(line(len * t), 2.5 * k, 0xff00_0000 | ACCENT_HOVER);
+        let size = if held { 10. } else if hot { 9. } else { 8. };
+        let size = k * self.stage.motion.to((Part::Grow, SIZE_BAR), size, 140., Curve::Out);
+        self.blob((x - size, y - size, size * 2., size * 2.), size, 0xff00_0000 | FG);
+        let text = R(r.0, r.1, r.2 - self.u(12), r.3);
+        let px = format!("{} px", d.tool_size());
+        label_at(self.dc, text, &px, self.u(BODY), false, FG, DT_RIGHT);
+        x
+    }
+    /// The size as it will be on the screen, over the ball while it changes.
+    unsafe fn size_circle(&mut self, d: &Doc, x: f32, zoom: f32, on: bool, bottom: i32) {
+        let motion = &mut self.stage.motion;
+        let ms = if on { 160. } else { 130. };
+        let v = motion.to((Part::Size, 1), on as u8 as f32, ms, Curve::Out);
+        let size = motion.to((Part::Size, 2), d.tool_size() as f32, 90., Curve::Out);
+        if v <= 0. {
+            return;
+        }
+        let room = (bottom - self.u(ED_TOP + 12)) as f32;
+        let mut r = (size * zoom).max(2.).min(room) / 2.;
+        let (x, y) = (x.max(r + 8.).min(self.w as f32 - r - 8.), bottom as f32 - r);
+        if !self.stage.motion.reduced {
+            r *= lerp(0.6, 1., v);
+        }
+        // Zero alpha would mean opaque.
+        let fade = |a: f32, c: u32| ((a * v) as u32).max(1) << 24 | c;
+        let (alpha, ink) = match d.tool {
+            Tool::Eraser => (70., FG),
+            Tool::Pen if d.style == 2 => (102., d.ink),
+            _ => (255., d.ink),
+        };
+        let (k, dc) = (self.scale as f32, self.dc);
+        glyph(dc, x, y, 24., &[Shape::Dot(0., 0., r)], fade(alpha, ink), 1.);
+        // Dark under white, to be seen over anything.
+        let ring = [Shape::Ring(0., 0., r + 1.5 * k)];
+        glyph(dc, x, y, 24., &ring, fade(160., INK), 3.6 * k);
+        glyph(dc, x, y, 24., &ring, fade(255., FG), 1.6 * k);
+    }
+    /// Notices a new selection. Returns how far its animation is, from 0 to 1.
+    fn choose(&mut self, d: &Doc) -> f32 {
+        let now = d.selected.map(|i| (i, d.focus.as_ref().map(|f| f.line)));
+        let stage = &mut self.stage;
+        if now != stage.chosen {
+            stage.chosen = now;
+            stage.leaving = stage.mark.take();
+            stage.motion.kick((Part::Pick, 1), 140.);
+            // A picture that has just arrived has an entrance of its own.
+            if now.is_some() && stage.motion.pulse((Part::Pop, 0)).is_none() {
+                stage.motion.kick((Part::Pick, 0), 320.);
+            }
+        }
+        stage.mark = d.selected.and_then(|i| d.layers.get(i)).cloned();
+        stage.motion.pulse((Part::Pick, 0)).unwrap_or(1.)
+    }
+    /// The frame of what is no longer selected fades out.
+    unsafe fn let_go(&mut self, d: &Doc, v: R) {
+        let t = self.stage.motion.pulse((Part::Pick, 1));
+        self.stage.leaving = self.stage.leaving.take().filter(|_| t.is_some());
+        if let (Some(m), Some(t)) = (&self.stage.leaving, t) {
+            self.handles(d, m, v, 0., 1. - Curve::Out.at(t), 1.);
+        }
+    }
+    /// Light that runs out of the lines of what has just been selected.
+    unsafe fn glow(&self, d: &Doc, m: &Mark, v: R, t: f32) {
+        if t >= 1. || !m.tool.draws() {
+            return;
+        }
+        let k = v.2 as f32 / d.base.w as f32;
+        let ink = ((170. * (1. - t)) as u32).max(1) << 24 | ACCENT_HOVER;
+        let extra = lerp(2., 14., Curve::Out.at(t)) * self.scale as f32;
+        let saved = SaveDC(self.dc);
+        IntersectClipRect(self.dc, v.0, v.1, v.0 + v.2, v.1 + v.3);
+        m.glow(self.dc, draw::View { k, x: v.0 as f32, y: v.1 as f32 }, ink, extra);
+        RestoreDC(self.dc, saved);
     }
     unsafe fn tooltip(&mut self, tips: &[(usize, String)]) {
         let over = self.hits.iter().rev().find(|(_, r)| r.inside(self.mouse)).copied();
@@ -1564,7 +1697,8 @@ impl Ui {
     /// While a picture arrives, is held or settles: how to draw it in this
     /// frame, how far it is lifted and how visible.
     unsafe fn float(&mut self, d: &Doc, v: R, band: R) -> Option<(Mark, f32, f32)> {
-        let held = d.drag.is_some() && !matches!(d.tool, Tool::Text | Tool::Eraser);
+        let held = d.drag.is_some() && !matches!(d.tool, Tool::Text | Tool::Eraser)
+            || d.sizing == Some(true);
         let ms = if held { 140. } else { 200. };
         let motion = &mut self.stage.motion;
         let lift = motion.to((Part::Lift, 0), held as u8 as f32, ms, Curve::Out);
@@ -1644,44 +1778,52 @@ impl Ui {
             sprite::cover(&mut self.buf, clip, pair, band.1);
         }
     }
-    /// Selection frame of an inserted image or text. Turns blue while held.
-    unsafe fn handles(&self, d: &Doc, m: &Mark, v: R, lift: f32, alpha: f32) {
+    /// Selection frame. Turns blue while held. With `t` from 0 to 1 it closes
+    /// in on what was selected, and its handles grow.
+    unsafe fn handles(&self, d: &Doc, m: &Mark, v: R, lift: f32, alpha: f32, t: f32) {
         let dc = self.dc;
-        let (white, dark) = (0xffff_ffff, 0xff00_0000 | INK);
+        let near = Curve::Out.at(t);
+        let alpha = alpha * (near * 1.4).min(1.);
+        let still = self.stage.motion.reduced;
+        let near = if still { 1. } else { near };
+        let gap = (1. - near) * 16. * self.scale as f32;
+        let part = |n: i32| (n as f32 * lerp(0.3, 1., near)).round() as i32;
         // Zero alpha would mean opaque.
         let fade = ((alpha * 255.) as u32).max(1) << 24;
         let line = mix(0xff_ffff, ACCENT_HOVER, lift) & 0xff_ffff | fade;
         let edge = fade | INK;
+        let (white, dark) = (0xff_ffff | fade, edge);
         let sx = v.2 as f32 / d.base.w as f32;
         let sy = v.3 as f32 / d.base.h as f32;
         if m.tool == Tool::Arrow {
-            let r = self.u(7);
+            let r = part(self.u(7));
             for p in [m.points[0], *m.points.last().unwrap()] {
                 let x = (v.0 as f32 + (p.0 as f32 + 0.5) * sx).round() as i32;
                 let y = (v.1 as f32 + (p.1 as f32 + 0.5) * sy).round() as i32;
-                let face = mix(white, 0xff00_0000 | ACCENT_HOVER, lift);
+                let face = mix(white, fade | ACCENT_HOVER, lift);
                 round_argb(dc, R(x - r, y - r, r * 2 + 1, r * 2 + 1), r, face, dark);
             }
         } else if m.tool == Tool::Image || m.tool.draws() {
             let b = m.bounds;
             let at = |p: (f32, f32)| (v.0 as f32 + p.0 * sx, v.1 as f32 + p.1 * sy);
             let (cx, cy) = at(m.center());
-            let (bw, bh) = (b.2 as f32 * sx, b.3 as f32 * sy);
+            let (bw, bh) = (b.2 as f32 * sx + gap * 2., b.3 as f32 * sy + gap * 2.);
             frame(dc, cx, cy, bw, bh, m.angle, edge, 3.0);
             frame(dc, cx, cy, bw, bh, m.angle, line, 1.4 + lift);
-            let (hw, hh) = (b.2 as f32 / 2.0, b.3 as f32 / 2.0);
-            let reach = (b.2.max(b.3) as f32 * 0.08).clamp(24.0, 48.0);
+            let (hw, hh) = (b.2 as f32 / 2.0 + gap / sx, b.3 as f32 / 2.0 + gap / sy);
+            let reach = (b.2.max(b.3) as f32 * 0.08).clamp(24.0, 48.0) * lerp(0.3, 1., near);
             let top = at(m.world_pt(0.0, -hh));
             let knob = at(m.world_pt(0.0, -hh - reach));
             line_f(dc, top.0, top.1, knob.0, knob.1, edge, 3.0);
             line_f(dc, top.0, top.1, knob.0, knob.1, line, 1.4 + lift);
             let (kx, ky) = (knob.0.round() as i32, knob.1.round() as i32);
-            let (white, dark) = (white & 0xff_ffff | fade, edge);
-            round_argb(dc, R(kx - 7, ky - 7, 15, 15), 7, white, dark);
+            let q = part(7);
+            round_argb(dc, R(kx - q, ky - q, q * 2 + 1, q * 2 + 1), q, white, dark);
+            let q = part(5);
             for (lx, ly) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
                 let p = at(m.world_pt(lx, ly));
                 let (hx, hy) = (p.0.round() as i32, p.1.round() as i32);
-                round_argb(dc, R(hx - 5, hy - 5, 11, 11), 2, white, dark);
+                round_argb(dc, R(hx - q, hy - q, q * 2 + 1, q * 2 + 1), 2, white, dark);
             }
         } else {
             let b = m.bounds;
@@ -1691,9 +1833,18 @@ impl Ui {
                 b.2 * v.2 / d.base.w,
                 b.3 * v.3 / d.base.h,
             );
-            border(dc, R(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2), INK);
-            border(dc, r, 0xffffff);
-            round_argb(dc, R(r.0 + r.2 - 6, r.1 + r.3 - 6, 11, 11), 2, white, dark);
+            let g = gap.round() as i32;
+            let r = R(r.0 - g, r.1 - g, r.2 + g * 2, r.3 + g * 2);
+            if alpha < 1. {
+                let (x, y) = (r.0 as f32 + r.2 as f32 / 2., r.1 as f32 + r.3 as f32 / 2.);
+                frame(dc, x, y, r.2 as f32, r.3 as f32, 0., edge, 3.);
+                frame(dc, x, y, r.2 as f32, r.3 as f32, 0., line, 1.);
+            } else {
+                border(dc, R(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2), INK);
+                border(dc, r, 0xffffff);
+            }
+            let q = part(5);
+            round_argb(dc, R(r.0 + r.2 - 1 - q, r.1 + r.3 - 1 - q, q * 2 + 1, q * 2 + 1), 2, white, dark);
         }
     }
     unsafe fn popup(&mut self, p: &Popup) {

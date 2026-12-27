@@ -647,6 +647,228 @@ fn drawings_are_objects() {
         gp::GdiplusShutdown(token);
     }
 }
+/// The slider sets the size with the mouse, shows it, and is one step to undo.
+#[test]
+fn size_slider() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            (a.studio.lang, a.cfg.lang) = (1, 1);
+            a.mode = Mode::Editor;
+            a.size = (1050, 630);
+            let image = Surface::new(980, 454).unwrap();
+            fill(image.dc, R(0, 0, 980, 454), 0x284453);
+            a.doc = Doc::new(image);
+            let screen = Surface::new(1050, 630).unwrap();
+            fs::create_dir_all("target/qa").unwrap();
+            let shot = |a: &mut App, name: &str| {
+                ui::paint(a, screen.dc);
+                assert!(screen.save(Path::new(&format!("target/qa/size-{name}.png"))));
+            };
+            macro_rules! d { () => { a.doc.as_mut().unwrap() }; }
+            // Every size can be reached and stays where it is.
+            for least in [1, 4] {
+                assert!((least..=100).all(|n| ui::size_at(ui::size_place(n, least), least) == n));
+            }
+            ui::paint(&mut a, screen.dc);
+            let r = a.hits.iter().find(|h| h.0 == SIZE_BAR).unwrap().1;
+            let (from, len) = ui::track(r, a.scale);
+            let y = r.1 + r.3 / 2;
+            let ball = |d: &Doc| (from + len * ui::size_place(d.tool_size(), d.least())) as i32;
+            // Taking the ball by its side does not move it.
+            let x = ball(d!());
+            a.mouse_event(WM_LBUTTONDOWN, (x + 6, y));
+            assert_eq!(d!().width, 4);
+            let mut last = 4;
+            for step in [20, 50, 90] {
+                a.mouse_event(WM_MOUSEMOVE, (x + 6 + step, y - 40));
+                assert!(d!().width > last);
+                last = d!().width;
+            }
+            shot(&mut a, "pen");
+            // The circle has the colour and the size of the brush.
+            let bottom = 630 - 58 - 36;
+            let ink = |p: P| screen.view()[(p.1 * 1050 + p.0) as usize] & 0xffffff;
+            let middle = ball(d!());
+            assert_eq!(ink((middle, bottom - last / 2)), SWATCHES[0]);
+            assert_eq!(ink((middle, bottom - last + 3)), SWATCHES[0]);
+            assert_ne!(ink((middle, bottom - last - 8)), SWATCHES[0]);
+            a.mouse_event(WM_MOUSEMOVE, (2000, y));
+            assert_eq!(d!().width, 100);
+            a.mouse_event(WM_MOUSEMOVE, (-500, y));
+            assert_eq!(d!().width, 1);
+            a.mouse_event(WM_LBUTTONUP, (-500, y));
+            assert!(d!().sizing.is_none() && d!().undo_len() == 0);
+            // A press on the line takes the ball there; the wheel goes one by one.
+            a.mouse_event(WM_LBUTTONDOWN, ((from + len / 2.) as i32, y));
+            a.mouse_event(WM_LBUTTONUP, ((from + len / 2.) as i32, y));
+            let n = d!().width;
+            assert!((24..=28).contains(&n), "{n}");
+            a.event(WM_MOUSEWHEEL, 120 << 16, 0);
+            assert_eq!(d!().width, n + 1);
+            assert_eq!(d!().zoom, 1.);
+            // With a drawing selected, it changes along, as one step.
+            d!().start((200, 200));
+            d!().motion((400, 200));
+            d!().finish();
+            d!().pick((300, 200));
+            d!().finish();
+            ui::paint(&mut a, screen.dc);
+            let (steps, rev) = (d!().undo_len(), d!().rev);
+            let x = ball(d!());
+            a.mouse_event(WM_LBUTTONDOWN, (x, y));
+            for step in [10, 20, 30] {
+                a.mouse_event(WM_MOUSEMOVE, (x + step, y));
+            }
+            assert_eq!(d!().rev, rev, "the document waits for the release");
+            shot(&mut a, "selected");
+            a.mouse_event(WM_LBUTTONUP, (x + 30, y));
+            assert!(d!().rev != rev && d!().undo_len() == steps + 1);
+            assert!(d!().width > n + 1 && d!().layers[0].strokes[0].width == d!().width);
+            d!().history(false);
+            assert_eq!(d!().layers[0].strokes[0].width, n + 1);
+            // The eraser has its own size and minimum.
+            a.action(ERASER);
+            ui::paint(&mut a, screen.dc);
+            let r = a.hits.iter().find(|h| h.0 == SIZE_BAR).unwrap().1;
+            a.mouse_event(WM_LBUTTONDOWN, (r.0 + r.2 / 2, y));
+            shot(&mut a, "eraser");
+            a.mouse_event(WM_MOUSEMOVE, (0, y));
+            a.mouse_event(WM_LBUTTONUP, (0, y));
+            assert_eq!(d!().rubber, 4);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// One click takes the whole drawing; two take only the line under the mouse.
+#[test]
+fn double_click_takes_one_line() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            (a.studio.lang, a.cfg.lang) = (1, 1);
+            a.mode = Mode::Editor;
+            a.size = (1050, 630);
+            let image = Surface::new(980, 454).unwrap();
+            fill(image.dc, R(0, 0, 980, 454), 0x284453);
+            a.doc = Doc::new(image);
+            let v = a.doc.as_ref().unwrap().view(a.area());
+            let at = |p: P| (v.0 + p.0, v.1 + p.1);
+            let drag = |a: &mut App, points: &[P]| {
+                a.mouse_event(WM_LBUTTONDOWN, at(points[0]));
+                for p in &points[1..] {
+                    a.mouse_event(WM_MOUSEMOVE, at(*p));
+                }
+                a.mouse_event(WM_LBUTTONUP, at(*points.last().unwrap()));
+            };
+            let double = |a: &mut App, p: P| {
+                drag(a, &[p]);
+                a.mouse_event(WM_LBUTTONDBLCLK, at(p));
+                a.mouse_event(WM_LBUTTONUP, at(p));
+            };
+            let screen = Surface::new(1050, 630).unwrap();
+            fs::create_dir_all("target/qa").unwrap();
+            let shot = |a: &mut App, name: &str| {
+                ui::paint(a, screen.dc);
+                assert!(screen.save(Path::new(&format!("target/qa/draw-{name}.png"))));
+            };
+            macro_rules! d { () => { a.doc.as_mut().unwrap() }; }
+            macro_rules! held { () => {{ let d = d!(); d.layers[d.selected.unwrap()].clone() }}; }
+            // Three lines of one drawing. The middle one is short.
+            drag(&mut a, &[(200, 100), (300, 100), (400, 100)]);
+            drag(&mut a, &[(280, 120), (300, 120), (320, 120)]);
+            drag(&mut a, &[(200, 140), (300, 140), (400, 140)]);
+            assert!(d!().layers.len() == 1 && d!().layers[0].strokes.len() == 3);
+            let whole = d!().layers[0].clone();
+
+            drag(&mut a, &[(300, 100)]);
+            assert_eq!(held!().strokes.len(), 3, "one click takes everything");
+            shot(&mut a, "one-click");
+            for (y, n) in [(100, 0), (120, 1), (140, 2)] {
+                double(&mut a, (300, y));
+                assert_eq!(held!().strokes, vec![whole.strokes[n].clone()]);
+            }
+            shot(&mut a, "two-clicks");
+            // Only looking changes nothing and costs no step to undo.
+            drag(&mut a, &[(700, 400)]);
+            assert!(d!().selected.is_none() && d!().layers.len() == 1);
+            assert!(Rc::ptr_eq(&d!().layers[0], &whole));
+
+            // Deleting takes that line alone, and undo brings back one drawing.
+            double(&mut a, (300, 120));
+            a.event(WM_KEYDOWN, 46, 0);
+            assert_eq!(d!().layers.len(), 1);
+            assert_eq!(d!().layers[0].strokes, vec![whole.strokes[0].clone(), whole.strokes[2].clone()]);
+            d!().history(false);
+            assert!(d!().layers.len() == 1 && d!().layers[0].strokes == whole.strokes);
+
+            // Moving and painting it leave the others alone. Let go, it is
+            // still part of the drawing.
+            double(&mut a, (300, 120));
+            drag(&mut a, &[(300, 120), (310, 200), (320, 260)]);
+            a.action(71);
+            ui::paint(&mut a, screen.dc);
+            assert!(!a.hits.iter().any(|h| h.0 == SPLIT) && a.hits.iter().any(|h| h.0 == REMOVE));
+            drag(&mut a, &[(700, 400)]);
+            assert_eq!(d!().layers.len(), 1);
+            let now = d!().layers[0].clone();
+            assert!(now.strokes[0] == whole.strokes[0] && now.strokes[2] == whole.strokes[2]);
+            assert_eq!(now.strokes[1].ink, SWATCHES[1]);
+            assert!(now.strokes[1].points[0].1 > 250.);
+            // Colour, then movement: one step each, always as one drawing.
+            d!().history(false);
+            assert!(d!().layers.len() == 1 && d!().layers[0].strokes[1].ink == whole.strokes[1].ink);
+            assert!(d!().layers[0].strokes[1].points[0].1 > 250.);
+            d!().history(false);
+            assert_eq!(d!().layers[0].strokes, whole.strokes);
+            d!().history(true);
+            d!().history(true);
+            assert_eq!(d!().layers[0].strokes, now.strokes);
+            // Undo while the line is still selected.
+            double(&mut a, (300, 100));
+            a.action(72);
+            d!().history(false);
+            assert!(d!().layers.len() == 1 && d!().layers[0].strokes == now.strokes);
+
+            // One click on another line goes back to the whole drawing.
+            double(&mut a, (300, 100));
+            drag(&mut a, &[(300, 140)]);
+            assert_eq!(held!().strokes.len(), 3);
+            // It also works coming from another tool, and on a turned drawing.
+            d!().deselect();
+            let c = d!().layers[0].center();
+            Rc::make_mut(&mut d!().layers[0]).angle = 90.;
+            d!().render();
+            let turned = |p: P| ((c.0 - (p.1 as f32 - c.1)) as i32, (c.1 + (p.0 as f32 - c.0)) as i32);
+            a.action(24);
+            double(&mut a, turned((300, 100)));
+            assert!(d!().tool == Tool::Pen && a.input.is_null());
+            assert_eq!(held!().strokes.len(), 1);
+            let b = held!().bounds;
+            assert!(b.3 > 180 && b.2 < 40, "a line that now stands: {b:?}");
+            d!().deselect();
+            assert!(d!().layers.len() == 1 && d!().layers[0].angle == 90.);
+
+            // Fast lines from the same place are still lines, not a selection.
+            a.action(20);
+            drag(&mut a, &[(700, 300), (760, 300)]);
+            a.mouse_event(WM_LBUTTONDBLCLK, at((700, 300)));
+            a.mouse_event(WM_MOUSEMOVE, at((760, 340)));
+            a.mouse_event(WM_LBUTTONUP, at((760, 340)));
+            assert!(d!().selected.is_none());
+            assert_eq!(d!().layers.last().unwrap().strokes.len(), 2);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
 #[test]
 fn render_ui() {
     unsafe {
@@ -1712,6 +1934,21 @@ fn transitions_settle_editor() {
             run(&mut a, "turn-zero", all, &mut |a| a.doc.as_mut().unwrap().motion((975, 140)));
             assert_eq!(a.doc.as_ref().unwrap().layers[0].angle, 0.);
             run(&mut a, "turn-drop", all, &mut |a| a.doc.as_mut().unwrap().finish());
+            // Selecting, taking one line, letting go; the size slider.
+            let d = a.doc.as_mut().unwrap();
+            d.set(Tool::Pen);
+            for y in [300, 340] {
+                d.start((400, y));
+                d.motion((800, y));
+                d.finish();
+            }
+            assert_eq!(d.layers.last().unwrap().strokes.len(), 2);
+            let on = |a: &mut App, f: &dyn Fn(&mut Doc)| f(a.doc.as_mut().unwrap());
+            run(&mut a, "pick", all, &mut |a| on(a, &|d| { d.pick((600, 300)); d.finish() }));
+            run(&mut a, "pick-line", all, &mut |a| on(a, &|d| { d.isolate((600, 340)); d.finish() }));
+            run(&mut a, "size", all, &mut |a| on(a, &|d| { d.sizing = Some(false); d.size_to(60) }));
+            run(&mut a, "size-end", all, &mut |a| on(a, &|d| d.size_end()));
+            run(&mut a, "let-go", all, &mut |a| on(a, &|d| d.deselect()));
             run(&mut a, "tool", R(0, 0, 420, 130), &mut |a| {
                 a.doc.as_mut().unwrap().set(Tool::Text)
             });

@@ -228,6 +228,10 @@ pub struct Doc {
     pub began: std::time::Instant,
     /// When the last stroke ended, while the next may still join it.
     pub joining: Option<std::time::Instant>,
+    /// The line taken alone out of a drawing, with two clicks.
+    pub focus: Option<draw::Focus>,
+    /// The size slider is held, and whether it has changed what is selected.
+    pub sizing: Option<bool>,
     /// Last style used by each tool that has one.
     styles: [usize; 3],
 }
@@ -274,6 +278,8 @@ impl Doc {
             raw: vec![],
             began: std::time::Instant::now(),
             joining: None,
+            focus: None,
+            sizing: None,
             styles: [0; 3],
         })
     }
@@ -368,6 +374,7 @@ impl Doc {
         mark.image = Some(im);
         mark.bounds = R(x, y, w, h);
         mark.angle = 0.0;
+        self.fold();
         self.checkpoint();
         self.tool = Tool::Image;
         self.image = None;
@@ -379,6 +386,10 @@ impl Doc {
         self.render();
         self.float = Some(next_rev());
     }
+    #[cfg(test)]
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
     pub fn can(&self, redo: bool) -> bool {
         !if redo { &self.redo } else { &self.undo }.is_empty()
     }
@@ -386,11 +397,13 @@ impl Doc {
         if self.undo.len() >= 60 {
             self.undo.remove(0);
         }
-        self.undo.push(self.layers.clone());
+        self.undo.push(self.whole_layers());
         self.redo.clear();
         self.dirty = true;
     }
     pub unsafe fn history(&mut self, redo: bool) {
+        self.size_end();
+        self.fold();
         let (src, dst) = if redo {
             (&mut self.redo, &mut self.undo)
         } else {
@@ -441,14 +454,6 @@ impl Doc {
                 let mut mark = (**l).clone();
                 mark.paint(dc);
             }
-        }
-    }
-    pub unsafe fn remove(&mut self) {
-        if let Some(i) = self.selected.take() {
-            self.checkpoint();
-            self.joining = None;
-            self.layers.remove(i);
-            self.render();
         }
     }
     pub fn set(&mut self, t: Tool) {
@@ -629,6 +634,7 @@ impl Doc {
             self.hold(p, i, kind);
             return false;
         }
+        self.fold();
         self.selected = None;
         if self.tool == Tool::Pen {
             self.raw = vec![float(p)];

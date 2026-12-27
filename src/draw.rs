@@ -127,6 +127,14 @@ impl Stroke {
             _ => self.points.windows(2).any(|w| between(w[0], w[1], a, b) <= reach),
         }
     }
+    /// How far `p` is from the ink. Zero on it.
+    fn gap(&self, p: F) -> f32 {
+        let far = match self.points[..] {
+            [q] => dist(p, q),
+            _ => self.points.windows(2).map(|w| to_segment(p, w[0], w[1])).fold(f32::MAX, f32::min),
+        };
+        (far - self.width as f32 / 2.).max(0.)
+    }
     /// What is left after the eraser goes from `a` to `b`.
     fn cut(&self, a: F, b: F, radius: f32) -> Vec<Stroke> {
         if self.points.len() == 1 {
@@ -317,6 +325,18 @@ impl Mark {
             _ => {}
         }
     }
+    /// A light along the lines, `extra` pixels of the screen wider than them.
+    pub unsafe fn glow(&self, dc: HDC, v: View, ink: u32, extra: f32) {
+        for s in self.lines() {
+            let points: Vec<F> = s.points.iter().map(|p| v.at(*p)).collect();
+            let wide = s.width as f32 * v.k + extra;
+            let shape = match points[..] {
+                [p] => Shape::Dot(p.0, p.1, wide / 2.),
+                _ => Shape::Line(&points),
+            };
+            glyph(dc, 0., 0., 24., &[shape], ink, wide);
+        }
+    }
     /// Whether the line from `a` to `b`, as thick as `reach`, touches the ink.
     pub fn touched(&self, a: F, b: F, reach: f32) -> bool {
         match self.tool {
@@ -375,7 +395,90 @@ impl Mark {
         m
     }
 }
+/// One line of a drawing taken alone. Meanwhile the drawing is up to three
+/// layers: the lines below it, the line itself and the lines above.
+pub struct Focus {
+    /// Which line it is.
+    pub line: usize,
+    /// The drawing as it was.
+    whole: Rc<Mark>,
+    /// The line as it was, to know whether anything was done to it.
+    one: Rc<Mark>,
+    /// The layers that stand for the drawing.
+    at: usize,
+    count: usize,
+}
 impl Doc {
+    /// Selects only the line at `p`, out of the drawing it belongs to. Needs a
+    /// selection, which the first click of the two makes: quick lines that
+    /// start from the same place are not a double click.
+    pub unsafe fn isolate(&mut self, p: P) -> bool {
+        let handle = matches!(self.grip(p), Some((_, k)) if k != DragKind::Move);
+        let pen = |d: &Self| d.top(p).filter(|i| d.layers[*i].tool == Tool::Pen);
+        if self.selected.is_none() || handle || pen(self).is_none() {
+            return false;
+        }
+        self.fold();
+        self.deselect();
+        let Some(i) = pen(self) else { return false };
+        let whole = self.layers[i].clone();
+        let lines = whole.lines();
+        if lines.len() < 2 {
+            return self.pick(p);
+        }
+        // The closest one; between equals, the one on top.
+        let gaps: Vec<f32> = lines.iter().map(|s| s.gap(float(p))).collect();
+        let n = (0..lines.len()).rev().min_by(|a, b| gaps[*a].total_cmp(&gaps[*b])).unwrap();
+        let one = Rc::new(whole.redrawn(vec![lines[n].clone()]));
+        let rest = |s: &[Stroke]| (!s.is_empty()).then(|| Rc::new(whole.redrawn(s.to_vec())));
+        let parts = [rest(&lines[..n]), Some(one.clone()), rest(&lines[n + 1..])];
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
+        let count = parts.len();
+        self.layers.splice(i..=i, parts);
+        self.focus = Some(Focus { line: n, whole, one, at: i, count });
+        let i = i + (n > 0) as usize;
+        self.selected = Some(i);
+        // Other layers stay still now, so the picture of them is made again.
+        self.float = None;
+        self.load(i);
+        self.hold(p, i, DragKind::Move);
+        true
+    }
+    /// The layers with the line taken alone back in its drawing.
+    pub fn whole_layers(&self) -> Vec<Rc<Mark>> {
+        let mut out = self.layers.clone();
+        if let Some(f) = &self.focus {
+            let parts = &self.layers[f.at..f.at + f.count];
+            let whole = if parts.iter().any(|m| Rc::ptr_eq(m, &f.one)) {
+                f.whole.clone()
+            } else {
+                Rc::new(f.whole.redrawn(parts.iter().flat_map(|m| m.lines()).collect()))
+            };
+            out.splice(f.at..f.at + f.count, [whole]);
+        }
+        out
+    }
+    /// Puts the line taken alone back in its drawing, and lets go of it.
+    pub fn fold(&mut self) {
+        if self.focus.is_some() {
+            self.layers = self.whole_layers();
+            self.focus = None;
+            self.selected = None;
+            self.float = None;
+        }
+    }
+    /// Deletes what is selected: a whole drawing, or one line of it.
+    pub unsafe fn remove(&mut self) {
+        let Some(i) = self.selected.take() else { return };
+        self.checkpoint();
+        self.joining = None;
+        self.layers.remove(i);
+        if let Some(f) = &mut self.focus {
+            f.count -= 1;
+        }
+        self.fold();
+        self.render();
+    }
     /// Copies the look of layer `i` to the tools, so the bar shows it.
     fn load(&mut self, i: usize) {
         let m = &self.layers[i];
@@ -394,6 +497,7 @@ impl Doc {
     }
     /// Selects what is at `p`, whatever the tool, and starts to move it.
     pub unsafe fn pick(&mut self, p: P) -> bool {
+        self.fold();
         let Some(i) = self.top(p) else { return false };
         let tool = self.layers[i].tool;
         if self.tool != tool {
@@ -415,6 +519,7 @@ impl Doc {
         self.float.get_or_insert_with(next_rev);
     }
     pub fn deselect(&mut self) {
+        self.fold();
         self.selected = None;
         self.joining = None;
     }
@@ -513,6 +618,40 @@ impl Doc {
         } else {
             self.width = n.clamp(1, 100);
             self.restyle();
+        }
+    }
+    /// Smallest size of the tool in use.
+    pub fn least(&self) -> i32 {
+        if self.tool == Tool::Eraser { 4 } else { 1 }
+    }
+    /// One more step of the size slider. What is selected follows it on the
+    /// screen; the document follows on release, as one step to undo.
+    pub fn size_to(&mut self, n: i32) {
+        let n = n.clamp(self.least(), 100);
+        if n == self.tool_size() {
+            return;
+        }
+        if self.tool == Tool::Eraser {
+            self.rubber = n;
+            return;
+        }
+        self.width = n;
+        let Some(i) = self.selected.filter(|i| self.layers[*i].tool.draws()) else { return };
+        if self.sizing != Some(true) {
+            self.checkpoint();
+            self.sizing = Some(true);
+        }
+        let mark = Rc::make_mut(&mut self.layers[i]);
+        mark.width = n;
+        mark.strokes.iter_mut().for_each(|s| s.width = n);
+        mark.fit();
+        self.float.get_or_insert_with(next_rev);
+    }
+    pub unsafe fn size_end(&mut self) {
+        if self.sizing.take() == Some(true) {
+            let float = self.float;
+            self.render();
+            self.float = float;
         }
     }
     /// Continues a drag with the mouse at `p` on the screen.
