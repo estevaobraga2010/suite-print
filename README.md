@@ -126,6 +126,11 @@ Depois do build, `tests\Installer.ps1` testa instalação, atualização, remoç
 
 O teste `cargo test --bin suiteprint live_game_window -- --ignored --nocapture` abre uma janela em tela cheia e precisa de um desktop desbloqueado. Um jogo em tela cheia exclusiva requer validação no próprio jogo.
 
+## Créditos
+
+- **Estevão Braga:** ideia, direção do projeto, decisões de design e testes no uso real.
+- **Claude**, IA da [Anthropic](https://www.anthropic.com): programação, design e testes automatizados, em parceria com Estevão pelo Claude Code.
+
 ## Licenças de terceiros
 
 - FFmpeg, usado como executável separado: LGPL 3. Veja `Media\FFmpeg.txt` e `Media\LICENSE.txt`.
