@@ -68,6 +68,7 @@ const FONT_CARD: usize = 85;
 const FONT_BAR: usize = 86;
 const FONT_PX: usize = 87; // a readout, not a control
 const FONT_STYLE: usize = 90;
+const REMOVE: usize = 98;
 const FONT_SIZES: [i32; 20] = [
     8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 120, 160, 200, 300,
 ];
@@ -159,6 +160,9 @@ struct App {
     anchor: Option<P>,
     doc: Option<Doc>,
     pan: Option<(P, P)>,
+    /// Drawing tool pressed over a text or picture: a click selects it, a drag
+    /// draws on it.
+    press: Option<(P, Tool)>,
     input: HWND,
     input_font: HFONT,
     text_at: P,
@@ -211,6 +215,7 @@ impl App {
             anchor: None,
             doc: None,
             pan: None,
+            press: None,
             input: null_mut(),
             input_font: null_mut(),
             text_at: (0, 0),
@@ -896,6 +901,7 @@ impl App {
             }
             return;
         }
+        let area = self.area();
         let Some(d) = self.doc.as_mut() else { return };
         self.notice.clear();
         match id {
@@ -981,12 +987,12 @@ impl App {
                 self.open_popup(TEXT_SIZE, items, active);
                 return;
             }
-            36 => d.zoom = (d.zoom / 1.25).max(0.25),
+            REMOVE => d.remove(),
+            36 | 38 => d.zoom_at((area.0 + area.2 / 2, area.1 + area.3 / 2), area, id == 38),
             37 => {
                 d.zoom = 1.;
                 d.pan = (0, 0);
             }
-            38 => d.zoom = (d.zoom * 1.25).min(8.),
             _ => {}
         }
         self.redraw();
@@ -1076,6 +1082,12 @@ impl App {
         let d = self.doc.as_mut().unwrap();
         let v = d.view(area);
         let pixel = d.pixel(p, v);
+        // The magnets feel the same at any zoom. Shift lets go of them.
+        d.reach = if GetKeyState(VK_SHIFT as i32) < 0 {
+            0.
+        } else {
+            (5. * self.scale * d.base.w as f64 / v.2 as f64).max(1.) as f32
+        };
         match msg {
             WM_RBUTTONDOWN if area.inside(p) => {
                 self.pan = Some((p, d.pan));
@@ -1087,7 +1099,17 @@ impl App {
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if v.inside(p) && area.inside(p) => {
                 self.notice.clear();
-                if msg == WM_LBUTTONDBLCLK && d.tool == Tool::Text && d.selected.is_some() {
+                let owner = d.owner(d.free(p, v));
+                // Between text and picture, the one under the mouse takes over.
+                if let (Tool::Image | Tool::Text, Some(t)) = (d.tool, owner) {
+                    if t != d.tool {
+                        d.set(t);
+                    }
+                }
+                if let Some(t) = owner.filter(|t| *t != d.tool) {
+                    self.press = Some((p, t));
+                    SetCapture(self.hwnd);
+                } else if msg == WM_LBUTTONDBLCLK && d.tool == Tool::Text && d.selected.is_some() {
                     self.begin_text(pixel);
                 } else if d.start(pixel) {
                     self.begin_text(pixel);
@@ -1097,7 +1119,14 @@ impl App {
             }
             WM_MOUSEMOVE => {
                 if let Some((a, old)) = self.pan {
-                    d.pan = (old.0 + p.0 - a.0, old.1 + p.1 - a.1);
+                    d.pan_to(area, (old.0 + p.0 - a.0, old.1 + p.1 - a.1));
+                } else if let Some((from, _)) = self.press {
+                    if (p.0 - from.0).abs().max((p.1 - from.1).abs()) < 4 {
+                        return;
+                    }
+                    self.press = None;
+                    d.start(d.pixel(from, v));
+                    d.motion(pixel);
                 } else if d.drag.is_some() {
                     d.motion(if d.tool == Tool::Image { d.free(p, v) } else { pixel })
                 } else {
@@ -1105,7 +1134,12 @@ impl App {
                 }
             }
             WM_LBUTTONUP => {
-                if d.drag.is_some() {
+                if let Some((from, owner)) = self.press.take() {
+                    ReleaseCapture();
+                    d.set(owner);
+                    d.start(d.free(from, v));
+                    d.finish();
+                } else if d.drag.is_some() {
                     d.motion(if d.tool == Tool::Image { d.free(p, v) } else { pixel });
                     d.finish();
                     ReleaseCapture();
@@ -1115,10 +1149,10 @@ impl App {
         }
         self.redraw();
     }
-    /// Shows what the mouse would do to a picture under it.
+    /// The normal pointer, and a hand on the handles of a picture.
     fn canvas_cursor(&self) -> windows_sys::core::PCWSTR {
         let Some(d) = self.doc.as_ref().filter(|d| d.tool == Tool::Image) else {
-            return IDC_CROSS;
+            return IDC_ARROW;
         };
         let v = d.view(self.area());
         let kind = match &d.drag {
@@ -1126,9 +1160,8 @@ impl App {
             None => d.grip(d.free(self.mouse, v)).map(|g| g.1),
         };
         match kind {
-            Some(DragKind::Move) => IDC_SIZEALL,
-            Some(_) => IDC_HAND,
-            None => IDC_ARROW,
+            Some(DragKind::Resize | DragKind::Rotate) => IDC_HAND,
+            _ => IDC_ARROW,
         }
     }
     unsafe fn keyboard(&mut self, key: usize) {
@@ -1266,6 +1299,7 @@ impl App {
             | WM_RBUTTONUP => self.mouse_event(msg, (l as i16 as i32, (l >> 16) as i16 as i32)),
             WM_CAPTURECHANGED => {
                 self.pan = None;
+                self.press = None;
                 self.pressed = 0;
                 if let Some(d) = self.doc.as_mut() {
                     d.finish();
@@ -1282,7 +1316,15 @@ impl App {
             }
             WM_MOUSEWHEEL if self.picker.is_some() => self.picker_wheel((w >> 16) as i16 > 0),
             WM_MOUSEWHEEL if self.mode == Mode::Editor => {
-                self.action(if (w >> 16) as i16 > 0 { 38 } else { 36 })
+                let (area, p, closer) = (self.area(), self.mouse, (w >> 16) as i16 > 0);
+                if !area.inside(p) {
+                    self.action(if closer { 38 } else { 36 });
+                } else if self.input.is_null() && self.dialog.is_none() {
+                    if let Some(d) = self.doc.as_mut() {
+                        d.zoom_at(p, area, closer);
+                    }
+                    self.redraw();
+                }
             }
             WM_KEYDOWN => self.keyboard(w),
             WM_CHAR if self.picker.is_some() => self.picker_type(w),
@@ -1317,29 +1359,15 @@ impl App {
                     self.redraw();
                     let mut pt = zeroed();
                     GetCursorPos(&mut pt);
-                    let items: Vec<_> = [REC, REPLAY, CLIP, FOLDER, 4, 49, 6, 7]
-                        .into_iter()
-                        .map(|i| {
-                            (
-                                i,
-                                if i >= REC {
-                                    self.studio.title(i).to_string()
-                                } else {
-                                    self.cfg.s(i).to_string()
-                                },
-                            )
-                        })
-                        .collect();
-                    let menu_choice = menu(hwnd, (pt.x, pt.y), &items, 0);
-                    match menu_choice {
-                        REC..=FOLDER => self.action(menu_choice),
-                        4 => self.request(true),
-                        49 => self.action(49),
-                        6 => self.settings(),
-                        7 => self.studio.quit(),
-                        _ => {}
-                    }
+                    ui::open_tray(self, (pt.x, pt.y));
                 }
+                _ => {}
+            },
+            ui::PICK if self.mode == Mode::Settings && !self.waiting => match w {
+                REC..=FOLDER | 49 => self.action(w),
+                4 => self.request(true),
+                6 => self.settings(),
+                7 => self.studio.quit(),
                 _ => {}
             },
             _ => return None,
@@ -1416,8 +1444,11 @@ unsafe fn message_loop(hwnd: HWND) {
                 InvalidateRect(hwnd, null(), 0);
                 GetUpdateRect(hwnd, null_mut(), 0) != 0
             };
+            let menu = ui::tray_frame();
             if show {
                 UpdateWindow(hwnd);
+            }
+            if show || menu {
                 next_frame();
             } else {
                 WaitMessage();
@@ -1429,6 +1460,7 @@ unsafe fn message_loop(hwnd: HWND) {
         }
         if msg.hwnd != hwnd
             && msg.message == WM_KEYDOWN
+            && !ui::is_tray(msg.hwnd)
             && (msg.wParam == 27 || msg.wParam == 13 && GetKeyState(VK_CONTROL as _) < 0)
         {
             PostMessageW(hwnd, WM_KEYDOWN, msg.wParam, 0);

@@ -111,6 +111,303 @@ fn editor_roundtrip() {
             assert!((d.layers[idx].angle - 90.0).abs() < 5.0);
             d.history(false);
             assert_eq!(d.layers[idx].angle, 0.0);
+            // Magnets: zero degrees, then each centre line on its own.
+            d.selected = Some(idx);
+            let turn = |d: &mut Doc, deg: f32| {
+                let (cx, cy) = d.layers[idx].center();
+                let (sin, cos) = deg.to_radians().sin_cos();
+                let at = |r: f32| ((cx + r * sin).round() as i32, (cy - r * cos).round() as i32);
+                d.motion(at(1000.0));
+                d.layers[idx].angle
+            };
+            d.start((cx.round() as i32, top_y));
+            d.motion((cx.round() as i32, top_y));
+            assert!(d.moving().is_none(), "a click is not a turn");
+            assert!((turn(&mut d, 12.0) - 12.0).abs() < 0.5);
+            assert_eq!(turn(&mut d, 2.0), 0.0);
+            assert_eq!(turn(&mut d, -2.0), 0.0);
+            // No jump on the way: every small step of the mouse is a small turn.
+            let mut last = turn(&mut d, 12.0);
+            for i in 1..=48 {
+                let now = turn(&mut d, 12.0 - i as f32 * 0.25);
+                assert!(now <= last + 0.1 && last - now < 0.6, "{last} to {now}");
+                last = now;
+            }
+            assert!((turn(&mut d, -12.0) + 12.0).abs() < 0.5);
+            assert!((turn(&mut d, -170.0) + 170.0).abs() < 0.5);
+            d.reach = 0.0;
+            assert!((turn(&mut d, 3.0) - 3.0).abs() < 0.5);
+            d.reach = 5.0;
+            turn(&mut d, 0.0);
+            d.finish();
+            let from = d.layers[idx].bounds;
+            let mid = d.middle(from);
+            assert_eq!((from.0 - mid.0, from.1 - mid.1), (30, 20));
+            d.start((350, 260));
+            d.motion((350 - 25, 260));
+            assert_eq!((d.layers[idx].bounds.0, d.layers[idx].bounds.1), (mid.0, from.1));
+            assert_eq!(d.pull.as_ref().unwrap().on, [true, false, false]);
+            d.motion((350 - 34, 260 - 22));
+            assert_eq!((d.layers[idx].bounds.0, d.layers[idx].bounds.1), mid);
+            d.motion((350 - 45, 260 - 22));
+            assert_eq!(d.layers[idx].bounds.0, mid.0 - 15);
+            d.reach = 0.0;
+            d.motion((350 - 27, 260 - 27));
+            assert_eq!(d.layers[idx].bounds.0, mid.0 + 3);
+            d.finish();
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// The menu of the tray icon, over a light background to show its edges.
+#[test]
+fn tray_menu() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            fs::create_dir_all("target/qa").unwrap();
+            let work = R(0, 0, 1920, 1040);
+            let save = |s: &mut Surface, name: &str| {
+                for p in s.pixels() {
+                    let a = *p >> 24;
+                    let mut out = 0;
+                    for shift in [0, 8, 16] {
+                        let c = *p >> shift & 255;
+                        assert!(c <= a, "colour above its transparency");
+                        out |= (c + 200 * (255 - a) / 255).min(255) << shift;
+                    }
+                    *p = out;
+                }
+                assert!(s.save(Path::new(&format!("target/qa/tray-{name}.png"))));
+            };
+            for lang in 0..5 {
+                (a.studio.lang, a.cfg.lang) = (lang, lang);
+                (a.studio.rec, a.studio.replay) = (lang == 2, lang > 0);
+                let mut t = ui::Tray::new(&a, (1700, 1060), work, 1.);
+                for i in 0..40 {
+                    let mut s = t.frame().expect("open");
+                    if lang == 1 && (i == 1 || i == 4) {
+                        save(&mut s, &format!("open-{i}"));
+                    }
+                    if i == 39 {
+                        save(&mut s, &lang.to_string());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(12));
+                }
+            }
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Opens the real menu in a corner of the screen, chooses an item with the
+/// keyboard and expects the choice to arrive and the window to be gone.
+#[test]
+#[ignore = "opens the tray menu on the desktop for a moment"]
+fn tray_live() {
+    unsafe {
+        let token = graphics();
+        {
+            let owner = CreateWindowExW(
+                0, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, 1, 1,
+                null_mut(), null_mut(), GetModuleHandleW(null()), null(),
+            );
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            a.hwnd = owner;
+            ui::open_tray(&a, (GetSystemMetrics(SM_CXSCREEN) - 60, GetSystemMetrics(SM_CYSCREEN) - 10));
+            let menu = FindWindowW(wide("SuitePrint.Tray").as_ptr(), null());
+            assert!(!menu.is_null() && ui::is_tray(menu));
+            let start = std::time::Instant::now();
+            let (mut frames, mut picked, mut sent, mut slow) = (0, 0, false, 0.);
+            while IsWindow(menu) != 0 {
+                assert!(start.elapsed().as_secs() < 5, "the menu never closed");
+                let mut msg: MSG = zeroed();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == ui::PICK {
+                        picked = msg.wParam;
+                    }
+                    DispatchMessageW(&msg);
+                }
+                let at = std::time::Instant::now();
+                frames += ui::tray_frame() as i32;
+                slow = f64::max(slow, at.elapsed().as_secs_f64() * 1000.);
+                if !sent && start.elapsed().as_millis() > 500 {
+                    sent = true;
+                    PostMessageW(menu, WM_KEYDOWN, 40, 0);
+                    PostMessageW(menu, WM_KEYDOWN, 40, 0);
+                    PostMessageW(menu, WM_KEYDOWN, 13, 0);
+                }
+                DwmFlush();
+            }
+            println!("{frames} frames, slowest {slow:.1} ms");
+            assert_eq!(picked, REC);
+            assert!(frames > 8);
+            a.hwnd = null_mut();
+            DestroyWindow(owner);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Whatever is under the mouse stays there while zooming.
+#[test]
+fn zoom_follows_mouse() {
+    unsafe {
+        let mut d = Doc::new(Surface::new(1920, 1080).unwrap()).unwrap();
+        let area = R(12, 76, 1026, 454);
+        let home = d.view(area);
+        for p in [(300, 200), (525, 303), (760, 480), (160, 90)] {
+            let at = |d: &Doc| {
+                let v = d.view(area);
+                ((p.0 - v.0) as f64 / v.2 as f64, (p.1 - v.1) as f64 / v.3 as f64, v.2 as f64)
+            };
+            let from = at(&d);
+            for closer in [true, true, true, false, false, false, false, false, true, true] {
+                d.zoom_at(p, area, closer);
+                let now = at(&d);
+                let off = (now.0 - from.0).abs().max((now.1 - from.1).abs()) * now.2;
+                assert!(off < 6., "{p:?} moved {off} px at {}", d.zoom);
+            }
+            assert_eq!(d.view(area), home);
+        }
+        d.pan_to(area, (9000, -9000));
+        let v = d.view(area);
+        assert!(v.0 < area.0 + area.2 && v.1 + v.3 > area.1);
+    }
+}
+/// The frame of a text hugs the letters, and the text rests on the centre.
+#[test]
+fn text_box_and_center() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            a.mode = Mode::Editor;
+            a.size = (1050, 630);
+            let mut d = Doc::new(Surface::new(800, 400).unwrap()).unwrap();
+            d.set(Tool::Text);
+            d.font.lfHeight = -56;
+            let mut note = d.mark((60, 40));
+            note.caption = "Texto grande".into();
+            d.layers.push(Rc::new(note));
+            d.render();
+            let b = d.layers[0].bounds;
+            // Room between the frame and the ink, on the four sides.
+            let ink: Vec<P> = (0..800 * 400)
+                .filter(|i| d.composed.view()[*i as usize] & 0xc0c0c0 != 0)
+                .map(|i| (i % 800, i / 800))
+                .collect();
+            let (l, r) = (ink.iter().map(|p| p.0).min().unwrap(), ink.iter().map(|p| p.0).max().unwrap());
+            let (t, w) = (ink.iter().map(|p| p.1).min().unwrap(), ink.iter().map(|p| p.1).max().unwrap());
+            let gaps = [l - b.0, t - b.1, b.0 + b.2 - 1 - r, b.1 + b.3 - 1 - w];
+            assert!(gaps.iter().all(|g| (7..=9).contains(g)), "{gaps:?}");
+            // Dragged close to the middle, it rests exactly there.
+            let mid = d.middle(b);
+            let from = (b.0 + 20, b.1 + 20);
+            d.start(from);
+            d.motion((from.0 + mid.0 - b.0 + 4, from.1 + mid.1 - b.1 - 3));
+            let now = d.layers[0].bounds;
+            assert_eq!((now.0, now.1), mid);
+            assert_eq!(d.pull.as_ref().unwrap().on, [true, true, false]);
+            a.doc = Some(d);
+            let screen = Surface::new(1050, 630).unwrap();
+            ui::paint(&mut a, screen.dc);
+            fs::create_dir_all("target/qa").unwrap();
+            assert!(screen.save(Path::new("target/qa/text-center.png")));
+            let d = a.doc.as_mut().unwrap();
+            d.reach = 0.;
+            d.motion((from.0 + mid.0 - b.0 + 4, from.1 + mid.1 - b.1 - 3));
+            assert_eq!(d.layers[0].bounds.0, mid.0 + 4);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Texts and pictures answer to the mouse whatever the current tool is.
+#[test]
+fn click_picks_any_tool() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            a.mode = Mode::Editor;
+            a.size = (1050, 630);
+            let mut d = Doc::new(Surface::new(800, 400).unwrap()).unwrap();
+            let s = Surface::new(200, 100).unwrap();
+            fs::create_dir_all("target/qa").unwrap();
+            assert!(s.save(Path::new("target/qa/pick.png")));
+            d.insert_image_centered(Rc::new(Image::open(Path::new("target/qa/pick.png")).unwrap()));
+            d.set(Tool::Text);
+            let mut note = d.mark((40, 40));
+            note.caption = "Texto".into();
+            d.layers.push(Rc::new(note));
+            d.render();
+            a.doc = Some(d);
+            let v = a.doc.as_ref().unwrap().view(a.area());
+            let on = |x: i32, y: i32| (v.0 + x * v.2 / 800, v.1 + y * v.3 / 400);
+            let (text, photo) = (on(55, 55), on(400, 200));
+            let click = |a: &mut App, p: P| {
+                a.mouse_event(WM_LBUTTONDOWN, p);
+                a.mouse_event(WM_LBUTTONUP, p);
+            };
+            let state = |a: &App| {
+                let d = a.doc.as_ref().unwrap();
+                (d.tool, d.selected, d.layers.len())
+            };
+            // From the picture tool the text can be dragged at once.
+            a.doc.as_mut().unwrap().set(Tool::Image);
+            a.mouse_event(WM_LBUTTONDOWN, text);
+            a.mouse_event(WM_MOUSEMOVE, (text.0 + 30, text.1 + 20));
+            a.mouse_event(WM_LBUTTONUP, (text.0 + 30, text.1 + 20));
+            assert!(state(&a) == (Tool::Text, Some(1), 2));
+            assert_eq!(a.doc.as_ref().unwrap().layers[1].points[0], (70, 60));
+            // From the text tool the picture can be dragged.
+            a.mouse_event(WM_LBUTTONDOWN, photo);
+            a.mouse_event(WM_MOUSEMOVE, (photo.0 + 90, photo.1));
+            a.mouse_event(WM_LBUTTONUP, (photo.0 + 90, photo.1));
+            assert!(state(&a) == (Tool::Image, Some(0), 2));
+            assert_eq!(a.doc.as_ref().unwrap().layers[0].bounds.0, 390);
+            // A plain click is enough, and never opens the box to write.
+            a.doc.as_mut().unwrap().set(Tool::Text);
+            click(&mut a, (photo.0 + 60, photo.1));
+            assert!(state(&a) == (Tool::Image, Some(0), 2) && a.input.is_null());
+            a.mouse_event(WM_LBUTTONDBLCLK, (photo.0 + 60, photo.1));
+            a.mouse_event(WM_LBUTTONUP, (photo.0 + 60, photo.1));
+            assert!(state(&a) == (Tool::Image, Some(0), 2) && a.input.is_null());
+            click(&mut a, (text.0 + 30, text.1 + 20));
+            assert!(state(&a) == (Tool::Text, Some(1), 2) && a.input.is_null());
+            // With a drawing tool a click selects, a drag draws.
+            a.doc.as_mut().unwrap().set(Tool::Pen);
+            click(&mut a, (photo.0 + 60, photo.1));
+            assert!(state(&a) == (Tool::Image, Some(0), 2));
+            a.doc.as_mut().unwrap().set(Tool::Arrow);
+            a.mouse_event(WM_LBUTTONDOWN, photo);
+            a.mouse_event(WM_MOUSEMOVE, (photo.0 + 60, photo.1 + 40));
+            a.mouse_event(WM_LBUTTONUP, (photo.0 + 60, photo.1 + 40));
+            assert!(state(&a) == (Tool::Arrow, None, 3));
+            // The button removes the selected picture, and undo brings it back.
+            a.doc.as_mut().unwrap().set(Tool::Pen);
+            click(&mut a, (photo.0 + 90, photo.1 - 30));
+            let screen = Surface::new(1050, 630).unwrap();
+            ui::paint(&mut a, screen.dc);
+            assert!(screen.save(Path::new("target/qa/remove.png")));
+            let r = a.hits.iter().find(|h| h.0 == REMOVE).expect("delete button").1;
+            click(&mut a, (r.0 + r.2 / 2, r.1 + r.3 / 2));
+            assert!(state(&a) == (Tool::Image, None, 2));
+            ui::paint(&mut a, screen.dc);
+            assert!(a.hits.iter().all(|h| h.0 != REMOVE));
+            a.doc.as_mut().unwrap().history(false);
+            assert_eq!(state(&a).2, 3);
         }
         gp::GdiplusShutdown(token);
     }
@@ -979,6 +1276,46 @@ fn font_pace() {
     }
 }
 
+/// Runs one transition to its end, keeps pictures of it, and requires the last
+/// frame to be equal to the still screen.
+unsafe fn run(a: &mut App, name: &str, area: R, change: &mut dyn FnMut(&mut App)) {
+        let mut out = Surface::new(a.size.0, a.size.1).unwrap();
+        a.stage.motion.instant = false;
+        for _ in 0..200 {
+            ui::paint(a, out.dc);
+            if !a.stage.motion.busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let first = out.pixels().to_vec();
+        change(a);
+        let strip = Surface::new(area.2 * 3, area.3 * 2).unwrap();
+        let mut between = 0;
+        let start = std::time::Instant::now();
+        let marks = [20, 60, 110, 170, 260];
+        for (i, ms) in marks.into_iter().enumerate() {
+            let at = std::time::Duration::from_millis(ms);
+            std::thread::sleep(at.saturating_sub(start.elapsed()));
+            ui::paint(a, out.dc);
+            between += (out.pixels() != first.as_slice()) as i32;
+            let (x, y) = (i as i32 % 3 * area.2, i as i32 / 3 * area.3);
+            BitBlt(strip.dc, x, y, area.2, area.3, out.dc, area.0, area.1, SRCCOPY);
+        }
+        while a.stage.motion.busy() {
+            assert!(start.elapsed().as_secs() < 4, "{name} never ends");
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            ui::paint(a, out.dc);
+        }
+        BitBlt(strip.dc, area.2 * 2, area.3, area.2, area.3, out.dc, area.0, area.1, SRCCOPY);
+        assert!(strip.save(Path::new(&format!("target/qa/motion-{name}.png"))));
+        assert!(between > 0, "{name} did not move");
+        let settled = out.pixels().to_vec();
+        a.stage = ui::Stage::new(Motion::new(true));
+        ui::paint(a, out.dc);
+        let off = settled.iter().zip(out.pixels()).filter(|(l, r)| **l != **r).count();
+        assert_eq!(off, 0, "{name} rests on a different picture");
+}
 /// Every transition must pass through intermediate frames and rest exactly on
 /// the picture drawn without animation. Strips go to `target/qa/motion-*.png`.
 #[test]
@@ -996,44 +1333,6 @@ fn transitions_settle() {
             // The recording clock stays at zero, or it could tick mid-comparison.
             a.studio.start += std::time::Duration::from_secs(3600);
             fs::create_dir_all("target/qa").unwrap();
-            let run = |a: &mut App, name: &str, area: R, change: &mut dyn FnMut(&mut App)| {
-                let mut out = Surface::new(a.size.0, a.size.1).unwrap();
-                a.stage.motion.instant = false;
-                for _ in 0..200 {
-                    ui::paint(a, out.dc);
-                    if !a.stage.motion.busy() {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                let first = out.pixels().to_vec();
-                change(a);
-                let strip = Surface::new(area.2 * 3, area.3 * 2).unwrap();
-                let mut between = 0;
-                let start = std::time::Instant::now();
-                let marks = [20, 60, 110, 170, 260];
-                for (i, ms) in marks.into_iter().enumerate() {
-                    let at = std::time::Duration::from_millis(ms);
-                    std::thread::sleep(at.saturating_sub(start.elapsed()));
-                    ui::paint(a, out.dc);
-                    between += (out.pixels() != first.as_slice()) as i32;
-                    let (x, y) = (i as i32 % 3 * area.2, i as i32 / 3 * area.3);
-                    BitBlt(strip.dc, x, y, area.2, area.3, out.dc, area.0, area.1, SRCCOPY);
-                }
-                while a.stage.motion.busy() {
-                    assert!(start.elapsed().as_secs() < 4, "{name} never ends");
-                    std::thread::sleep(std::time::Duration::from_millis(15));
-                    ui::paint(a, out.dc);
-                }
-                BitBlt(strip.dc, area.2 * 2, area.3, area.2, area.3, out.dc, area.0, area.1, SRCCOPY);
-                assert!(strip.save(Path::new(&format!("target/qa/motion-{name}.png"))));
-                assert!(between > 0, "{name} did not move");
-                let settled = out.pixels().to_vec();
-                a.stage = ui::Stage::new(Motion::new(true));
-                ui::paint(a, out.dc);
-                let off = settled.iter().zip(out.pixels()).filter(|(l, r)| **l != **r).count();
-                assert_eq!(off, 0, "{name} rests on a different picture");
-            };
             a.size = (ui::W, ui::H);
             let rail = R(10, 74, 380, 330);
             run(&mut a, "record", rail, &mut |a| a.studio.rec = true);
@@ -1065,6 +1364,25 @@ fn transitions_settle() {
             run(&mut a, "sheet", R(300, 220, 540, 370), &mut |a| a.studio.hot.begin(1));
             run(&mut a, "sheet-close", R(300, 220, 540, 370), &mut |a| a.studio.hot.draft = None);
             run(&mut a, "dialog", R(300, 220, 540, 370), &mut |a| a.warn("Teste"));
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+#[test]
+fn transitions_settle_editor() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            (a.studio.lang, a.cfg.lang) = (1, 1);
+            (a.status, a.error) = (String::new(), false);
+            a.stage.motion.reduced = false;
+            // The recording clock stays at zero, or it could tick mid-comparison.
+            a.studio.start += std::time::Duration::from_secs(3600);
+            fs::create_dir_all("target/qa").unwrap();
             a.dialog = None;
             a.mode = Mode::Editor;
             a.size = (1050, 630);
@@ -1097,6 +1415,24 @@ fn transitions_settle() {
             a.doc.as_mut().unwrap().motion((700, 450));
             assert_eq!(a.doc.as_ref().unwrap().rev, before, "the drag redrew the document");
             run(&mut a, "photo-drop", R(250, 60, 560, 440), &mut |a| a.doc.as_mut().unwrap().finish());
+            let all = R(0, 60, 1050, 500);
+            let drag = |a: &mut App, from: P, to: P| {
+                let d = a.doc.as_mut().unwrap();
+                d.reach = 16.;
+                d.start(from);
+                d.motion(to);
+            };
+            run(&mut a, "guide-far", all, &mut |a| drag(a, (700, 450), (600, 380)));
+            run(&mut a, "guide-one", all, &mut |a| a.doc.as_mut().unwrap().motion((970, 380)));
+            run(&mut a, "guide-both", all, &mut |a| a.doc.as_mut().unwrap().motion((970, 592)));
+            assert_eq!(a.doc.as_ref().unwrap().pull.as_ref().unwrap().on, [true, true, false]);
+            run(&mut a, "guide-drop", all, &mut |a| a.doc.as_mut().unwrap().finish());
+            let m = &a.doc.as_ref().unwrap().layers[0];
+            let knob = (960, (m.bounds.1 as f32 - (m.bounds.2 as f32 * 0.08).clamp(24., 48.)) as i32);
+            run(&mut a, "turn", all, &mut |a| drag(a, knob, (1160, 240)));
+            run(&mut a, "turn-zero", all, &mut |a| a.doc.as_mut().unwrap().motion((975, 140)));
+            assert_eq!(a.doc.as_ref().unwrap().layers[0].angle, 0.);
+            run(&mut a, "turn-drop", all, &mut |a| a.doc.as_mut().unwrap().finish());
             run(&mut a, "tool", R(0, 0, 420, 130), &mut |a| {
                 a.doc.as_mut().unwrap().set(Tool::Text)
             });

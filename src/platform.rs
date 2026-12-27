@@ -228,33 +228,3 @@ pub unsafe fn app_icon() -> HICON {
         i
     }
 }
-pub unsafe fn menu(hwnd: HWND, p: P, items: &[(usize, String)], active: usize) -> usize {
-    let m = CreatePopupMenu();
-    for (i, (id, s)) in items.iter().enumerate() {
-        AppendMenuW(
-            m,
-            MF_STRING
-                | if *id == active { MF_CHECKED } else { 0 }
-                | if i > 0 && i % 13 == 0 {
-                    MF_MENUBARBREAK
-                } else {
-                    0
-                },
-            *id,
-            wide(s).as_ptr(),
-        );
-    }
-    SetForegroundWindow(hwnd);
-    let id = TrackPopupMenu(
-        m,
-        TPM_RETURNCMD | TPM_RIGHTBUTTON,
-        p.0,
-        p.1,
-        0,
-        hwnd,
-        null(),
-    ) as usize;
-    DestroyMenu(m);
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    id
-}

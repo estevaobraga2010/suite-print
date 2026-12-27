@@ -6,8 +6,11 @@ use sprite::Spot;
 mod picker;
 #[path = "toast.rs"]
 mod toast;
+#[path = "tray.rs"]
+mod tray;
 pub use picker::Picker;
 pub use toast::*;
+pub use tray::*;
 
 // Logical window size of the home screen and height of the editor bars.
 pub const W: i32 = 1140;
@@ -75,6 +78,22 @@ const TEXT: &[[&str; 5]] = &[
     ["Search fonts", "Buscar fonte", "Поиск шрифта", "搜索字体", "フォントを検索"],
     ["No font found", "Nenhuma fonte encontrada", "Шрифт не найден", "未找到字体", "見つかりません"],
     ["Text size", "Tamanho do texto", "Размер текста", "文字大小", "文字サイズ"],
+    ["Centered", "Centralizado", "По центру", "已居中", "中央揃え"],
+    [
+        "Hold Shift to move or rotate without snapping.",
+        "Segure Shift para mover ou girar sem o ímã.",
+        "Удерживайте Shift, чтобы отключить привязку.",
+        "按住 Shift 可关闭自动吸附。",
+        "Shift を押している間は吸着しません。",
+    ],
+    [
+        "Save clip keeps the last {} s.",
+        "Salvar clipe guarda os últimos {} s.",
+        "Клип сохранит последние {} с.",
+        "保存片段会保留最近 {} 秒。",
+        "クリップ保存で直近 {} 秒を残します。",
+    ],
+    ["Delete image", "Excluir imagem", "Удалить изображение", "删除图片", "画像を削除"],
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -107,6 +126,8 @@ enum Icon {
     Check,
     Search,
     Alert,
+    Window,
+    Exit,
 }
 
 // Floating layers: they fade and scale in, and leave a fading picture behind.
@@ -400,6 +421,15 @@ impl Ui {
                 Line(&[(12., 5.), (12., 19.)]),
             ]),
 
+            Icon::Window => draw(&[
+                Line(&[(3., 4.), (21., 4.), (21., 20.), (3., 20.), (3., 4.)]),
+                Line(&[(3., 9.), (21., 9.)]),
+            ]),
+            Icon::Exit => draw(&[
+                Line(&[(10., 4.), (4., 4.), (4., 20.), (10., 20.)]),
+                Line(&[(10., 12.), (20.5, 12.)]),
+                Line(&[(16., 7.5), (20.5, 12.), (16., 16.5)]),
+            ]),
             Icon::Search => draw(&[Ring(10.5, 10.5, 6.5), Line(&[(15.5, 15.5), (20.5, 20.5)])]),
             Icon::Alert => draw(&[Line(&[(12., 5.), (12., 13.5)]), Dot(12., 18.8, 1.5)]),
             Icon::Check => draw(&[Line(&[(4., 12.5), (9.5, 18.), (20., 6.5)])]),
@@ -692,7 +722,7 @@ impl Ui {
         let shown = [v.rec && !busy, v.replay && !busy, busy];
         self.stage.motion.forget(|(part, i)| {
             part == Part::Show && !shown[i]
-                || matches!(part, Part::Place | Part::Grow) && i == REPLAY && !shown[1]
+                || part == Part::Place && i == REPLAY && !shown[1]
         });
         if busy {
             let block = self.appear(2, self.r(RX, y, RW, 30));
@@ -718,25 +748,11 @@ impl Ui {
                 let key = (Part::Place, REPLAY);
                 let y = self.stage.motion.to(key, y as f32, 240., Curve::InOut).round() as i32;
                 let block = self.appear(1, self.r(RX, y, RW, 50));
-                let full = v.cfg.seconds.max(1);
-                let have = v.buffered.min(full);
-                self.text(RX, y, 180, 22, names(1, v.lang), BODY, true, LIVE_INK);
-                // Once full, the buffer keeps rolling: show how long it has been on.
-                let amount = if have == full {
-                    format!("{:02}:{:02}", v.elapsed / 60, v.elapsed % 60)
-                } else {
-                    format!("{have} / {full} s")
-                };
-                self.text_right(RX + 180, y, RW - 180, 22, &amount, BODY, FG);
-                self.panel(self.r(RX, y + 32, RW, 14), 7, CONTROL);
-                if have > 0 {
-                    let w = (RW * have as i32 / full as i32).max(14);
-                    let key = (Part::Grow, REPLAY);
-                    let w = self.stage.motion.to(key, w as f32, 300., Curve::Ease);
-                    let (bar, k) = (self.r(RX, y + 32, RW, 14), self.scale as f32);
-                    let filled = (bar.0 as f32, bar.1 as f32, w * k, bar.3 as f32);
-                    self.blob(filled, 7. * k, 0xff00_0000 | LIVE_INK);
-                }
+                // No bar and no counter: the buffer always holds the latest
+                // seconds, so a clip can be saved at any time.
+                self.text(RX, y, RW, 22, v.s(33), BODY, true, LIVE_INK);
+                let keeps = TEXT[17][v.lang].replace("{}", &v.cfg.seconds.to_string());
+                self.text(RX, y + 24, RW, 22, &keeps, BODY, false, SOFT);
                 self.appeared(block);
             }
             if v.replay {
@@ -1079,17 +1095,20 @@ impl Ui {
         IntersectClipRect(dc, 0, band.1, self.w, band.1 + band.3);
         if let Some((mark, lift, alpha)) = &float {
             self.moving(d, mark, v, band, *lift, *alpha);
+            self.guides(d, v, band);
             self.handles(d, mark, v, *lift, *alpha);
         } else {
             match &self.stage.canvas {
                 Some((_, s)) => s.draw(dc, band),
                 None => d.composed.draw(dc, v),
             }
+            self.guides(d, v, band);
             if let Some(m) = d.selected.and_then(|i| d.layers.get(i)) {
                 self.handles(d, m, v, 0., 1.);
             }
         }
         RestoreDC(dc, saved);
+        self.badge(d, area, l(15));
 
         // One line of guidance between the canvas and the bottom bar.
         let image = d
@@ -1098,6 +1117,8 @@ impl Ui {
             .is_some_and(|m| m.tool == Tool::Image);
         let hint = if !a.notice.is_empty() {
             a.notice.as_str()
+        } else if matches!(d.moving(), Some(DragKind::Move | DragKind::Rotate)) {
+            l(16)
         } else if image {
             l(10)
         } else {
@@ -1113,6 +1134,7 @@ impl Ui {
         // Bottom bar: properties of the current tool, then zoom.
         let y = foot + 11;
         let mut x = 14;
+        self.remove_btn(y, l(18), d.tool == Tool::Image, image && d.tool == Tool::Image, &mut tips);
         if d.tool != Tool::Image {
             for (i, c) in SWATCHES.iter().enumerate() {
                 let cell = self.r(x, y, 32, CTL);
@@ -1226,6 +1248,124 @@ impl Ui {
         if let (Some(under), Some(card)) = (under, grab(self.dc, tip)) {
             let origin = (0.5, if r.1 > self.h / 2 { 1. } else { 0. });
             compose(self.dc, tip, &card, &under, self.pose(v, origin), self.u(8));
+        }
+    }
+    /// Centre lines of the capture. They appear as the picture gets close, and
+    /// turn blue when it rests on them.
+    unsafe fn guides(&mut self, d: &Doc, v: R, band: R) {
+        let held = d.moving() == Some(DragKind::Move);
+        let Some(p) = &d.pull else { return };
+        let mut to = |i: usize, on: bool| {
+            self.stage.motion.enter((Part::Guide, i), on as u8 as f32, 160., Curve::Out)
+        };
+        let show = to(0, held);
+        let lit = [to(1, held && p.on[0]), to(2, held && p.on[1])];
+        let (cx, cy) = ((v.0 + v.2 / 2) as f32, (v.1 + v.3 / 2) as f32);
+        let (left, right) = (v.0.max(0) as f32, (v.0 + v.2).min(self.w) as f32);
+        let (top, low) = (v.1.max(band.1) as f32, (v.1 + v.3).min(band.1 + band.3) as f32);
+        let lines = [((cx, top), (cx, low)), ((left, cy), (right, cy))];
+        let k = self.scale as f32;
+        for (i, (a, b)) in lines.into_iter().enumerate() {
+            let alpha = show * lerp(0.6 * p.near[i], 1., lit[i]);
+            if alpha < 0.01 {
+                continue;
+            }
+            let ink = |c: u32, a: f32| ((a * 255.) as u32).max(1) << 24 | c & 0xff_ffff;
+            let wide = lerp(1., 1.6, lit[i]) * k;
+            // The dark edge keeps the line visible over any picture.
+            line_f(self.dc, a.0, a.1, b.0, b.1, ink(INK, alpha * 0.45), wide + 2.);
+            line_f(self.dc, a.0, a.1, b.0, b.1, ink(mix(FG, ACCENT_HOVER, lit[i]), alpha), wide);
+        }
+    }
+    /// Pill over the canvas: the angle while a picture turns, or that it is
+    /// exactly in the middle.
+    unsafe fn badge(&mut self, d: &Doc, area: R, centered: &str) {
+        let Some(p) = &d.pull else { return };
+        let turning = p.kind == DragKind::Rotate;
+        let open = d.moving().is_some() && (turning || p.on[0] && p.on[1]);
+        let id = p.token * 2;
+        let motion = &mut self.stage.motion;
+        motion.forget(|k| k.0 == Part::Badge && k.1 / 2 != p.token);
+        let ms = if open { 180. } else { 140. };
+        let v = motion.enter((Part::Badge, id), open as u8 as f32, ms, Curve::Out);
+        let lock = motion.enter((Part::Badge, id + 1), p.on[2] as u8 as f32, 160., Curve::Out);
+        if v <= 0. {
+            return;
+        }
+        let (text, lock) = if turning {
+            // Adding zero turns -0 into 0.
+            (format!("{}°", p.angle.round() + 0.).replace('-', "−"), lock)
+        } else {
+            (centered.to_string(), 1.)
+        };
+        // Sized for the longest angle, so the pill holds still while counting.
+        let tw = self.width(if turning { "−180°" } else { &text }, 18, true) + 4;
+        let (w, h) = (self.u(tw + 60), self.u(42));
+        let r = R(area.0 + (area.2 - w) / 2, area.1 + self.u(12), w, h);
+        let under = if v < 1. { grab(self.dc, r) } else { None };
+        let face = mix(0xff00_0000 | CONTROL, 0xff00_0000 | ACCENT, lock);
+        let edge = mix(EDGE, 0xff00_0000 | ACCENT, lock);
+        round_argb(self.dc, r, h / 2, face, edge);
+        let spot = R(r.0 + self.u(12), r.1, self.u(26), h);
+        if lock > 0.5 {
+            self.check(spot, if turning { (lock - 0.5) * 2. } else { v }, FG);
+        } else {
+            // A small dial whose hand follows the picture.
+            let px = 22. * self.scale as f32;
+            let (x, y) = (spot.0 as f32 + (spot.2 as f32 - px) / 2., r.1 as f32 + (h as f32 - px) / 2.);
+            let (sin, cos) = p.angle.to_radians().sin_cos();
+            let hand = [(12., 12.), (12. + 6.5 * sin, 12. - 6.5 * cos)];
+            let dial = [Shape::Ring(12., 12., 10.), Shape::Line(&hand)];
+            glyph(self.dc, x, y, px, &dial, FG, 2.2 * self.scale as f32);
+        }
+        let from = spot.0 + spot.2 + self.u(4);
+        let words = R(from, r.1, r.0 + r.2 - self.u(14) - from, h);
+        label(self.dc, words, &text, self.u(18), true, FG, true);
+        if let (Some(under), Some(card)) = (under, grab(self.dc, r)) {
+            compose(self.dc, r, &card, &under, self.pose(v, (0.5, 0.)), h / 2);
+        }
+    }
+    /// Removes the selected picture. Comes and goes with the selection; the
+    /// lid of the bin opens under the mouse.
+    unsafe fn remove_btn(&mut self, y: i32, text: &str, room: bool, on: bool, tips: &mut Vec<(usize, String)>) {
+        let ms = if on { 220. } else { 140. };
+        let v = self.stage.motion.enter((Part::Trash, 0), on as u8 as f32, ms, Curve::Out);
+        // Another tool needs the space at once.
+        if v <= 0. || !room {
+            return;
+        }
+        let r = self.r(14, y, self.width(text, BODY, true) + 62, CTL);
+        let under = if v < 1. { grab(self.dc, r) } else { None };
+        let over = on && r.inside(self.mouse);
+        let ink = self.surface_btn(REMOVE, r, Look::Danger);
+        if on {
+            tips.push((REMOVE, "Delete".into()));
+        } else {
+            self.hits.pop();
+        }
+        let t = self.stage.motion.to((Part::Trash, 1), over as u8 as f32, 180., Curve::Out);
+        let t = if self.stage.motion.reduced { 0. } else { t };
+        let px = 20. * self.scale as f32;
+        let (bx, by) = ((r.0 + self.u(14)) as f32, r.1 as f32 + (r.3 as f32 - px) / 2.);
+        // The lid turns around its left end.
+        let (sin, cos) = (-0.42 * t).sin_cos();
+        let lid = |x: f32, y: f32| {
+            let (x, y) = (x - 4., y - 6.5);
+            (4. + x * cos - y * sin, 6.5 + x * sin + y * cos - t)
+        };
+        let bin = [
+            Shape::Line(&[lid(4., 6.5), lid(20., 6.5)]),
+            Shape::Line(&[lid(9., 6.5), lid(9., 3.5), lid(15., 3.5), lid(15., 6.5)]),
+            Shape::Line(&[(6., 7.5), (7., 20.5), (17., 20.5), (18., 7.5)]),
+            Shape::Line(&[(10.2, 11.), (10.2, 16.8)]),
+            Shape::Line(&[(13.8, 11.), (13.8, 16.8)]),
+        ];
+        glyph(self.dc, bx, by, px, &bin, ink, (2.1 * self.scale).max(1.4) as f32);
+        let from = self.u(42);
+        label(self.dc, R(r.0 + from, r.1, r.2 - from, r.3), text, self.u(BODY), true, ink, false);
+        self.settle();
+        if let (Some(under), Some(face)) = (under, grab(self.dc, r)) {
+            compose(self.dc, r, &face, &under, self.pose(v, (0., 0.5)), 0);
         }
     }
     /// While a picture arrives, is held or settles: how to draw it in this

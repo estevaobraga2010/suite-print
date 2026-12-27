@@ -27,6 +27,9 @@ pub enum Part {
     Lift,
     Toast,
     Face,
+    Guide,
+    Badge,
+    Trash,
     // One-shot effects started with `kick`.
     Shake,
     Flash,

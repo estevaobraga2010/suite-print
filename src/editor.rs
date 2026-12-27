@@ -108,13 +108,100 @@ impl Mark {
                 let text = wide(&self.caption);
                 let mut rc = R(a.0, a.1, 0, 0).win();
                 DrawTextW(dc, text.as_ptr(), -1, &mut rc, DT_CALCRECT | DT_NOPREFIX);
-                self.bounds = rect(rc);
+                self.bounds = text_box(&self.caption, &self.font, a, rect(rc));
                 DrawTextW(dc, text.as_ptr(), -1, &mut rc, DT_NOPREFIX | DT_NOCLIP);
                 SelectObject(dc, old);
                 DeleteObject(f);
             }
         }
     }
+}
+/// How close to upright, in degrees, a turning picture rests at zero.
+const UPRIGHT: f32 = 2.5;
+/// What the magnets did to the picture or text being dragged.
+pub struct Pull {
+    /// Identifies the drag. Never repeats.
+    pub token: usize,
+    /// Resting on the vertical centre line, the horizontal one, and zero degrees.
+    pub on: [bool; 3],
+    /// How close each centre line is, from 0 to 1.
+    pub near: [f32; 2],
+    pub angle: f32,
+    pub kind: DragKind,
+}
+impl Pull {
+    fn new(kind: DragKind, angle: f32) -> Self {
+        Self { token: next_rev(), on: [false; 3], near: [0.0; 2], angle, kind }
+    }
+}
+/// A magnet without a jump. Up to `hold` from the target the value rests on it;
+/// from there to three times that it catches up with the mouse little by little.
+fn attract(d: f32, hold: f32) -> f32 {
+    let (a, free) = (d.abs(), hold * 3.0);
+    if a >= free {
+        d
+    } else {
+        d.signum() * free * (a - hold).max(0.0) / (free - hold)
+    }
+}
+/// From -180 (excluded) to 180.
+fn half_turn(angle: f32) -> f32 {
+    let a = angle.rem_euclid(360.0);
+    if a > 180.0 { a - 360.0 } else { a }
+}
+/// Box around what is really drawn. The font reserves room above and below the
+/// letters, which would leave the frame loose and the middle in the wrong place.
+unsafe fn text_box(caption: &str, font: &LOGFONTW, at: P, line: R) -> R {
+    type Seen = HashMap<(String, i32, [u8; 8], [u16; 32]), R>;
+    thread_local! {static SEEN: RefCell<Seen> = RefCell::default();}
+    let look = [
+        (font.lfWeight / 100) as u8,
+        font.lfItalic,
+        font.lfUnderline,
+        font.lfStrikeOut,
+        font.lfCharSet,
+        font.lfQuality,
+        font.lfOutPrecision,
+        font.lfPitchAndFamily,
+    ];
+    let key = (caption.to_string(), font.lfHeight, look, font.lfFaceName);
+    // Relative to `at`, so moving the text costs nothing.
+    let known = SEEN.with(|s| s.borrow().get(&key).copied());
+    let r = known.unwrap_or_else(|| {
+        let r = ink_box(caption, font, line.2, line.3).unwrap_or(R(0, 0, line.2, line.3));
+        SEEN.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.len() > 300 {
+                s.clear();
+            }
+            s.insert(key, r);
+        });
+        r
+    });
+    R(at.0 + r.0, at.1 + r.1, r.2, r.3)
+}
+/// Draws the text apart and finds its outermost pixels, plus an even margin.
+unsafe fn ink_box(caption: &str, font: &LOGFONTW, w: i32, h: i32) -> Option<R> {
+    // Slanted letters may leave the box that Windows measures.
+    let room = font.lfHeight.abs() / 2 + 4;
+    let mut s = Surface::new(w + room * 2, h + room * 2)?;
+    let f = CreateFontIndirectW(font);
+    sample(s.dc, R(room, room, w, h), caption, f, 0xffffff, DT_NOCLIP);
+    DeleteObject(f);
+    let width = s.w as usize;
+    let (mut left, mut right, mut top, mut low) = (i32::MAX, -1, i32::MAX, -1);
+    for (y, line) in s.pixels().chunks_exact(width).enumerate() {
+        // Ignores the faint edge of smoothed letters.
+        let ink = |p: &u32| *p & 0xc0c0c0 != 0;
+        if let (Some(a), Some(b)) = (line.iter().position(ink), line.iter().rposition(ink)) {
+            (left, right) = (left.min(a as i32), right.max(b as i32));
+            (top, low) = (top.min(y as i32), y as i32);
+        }
+    }
+    let pad = (font.lfHeight.abs() / 7).clamp(4, 24);
+    (low >= 0).then(|| {
+        R(left - room - pad, top - room - pad, right - left + 1 + pad * 2, low - top + 1 + pad * 2)
+    })
 }
 type Layer = Rc<Mark>;
 pub struct Doc {
@@ -140,6 +227,10 @@ pub struct Doc {
     /// Set while everything except the selected picture stays the same, so the
     /// screen can move it alone. Never repeats either.
     pub float: Option<usize>,
+    /// Distance, in document pixels, at which a picture rests on the centre.
+    /// Zero turns every magnet off.
+    pub reach: f32,
+    pub pull: Option<Pull>,
 }
 fn next_rev() -> usize {
     use std::sync::atomic::*;
@@ -174,24 +265,60 @@ impl Doc {
             pan: (0, 0),
             rev: next_rev(),
             float: None,
+            reach: 5.0,
+            pull: None,
         })
     }
     pub fn view(&self, area: R) -> R {
+        self.place(area, self.zoom, self.pan)
+    }
+    fn place(&self, area: R, zoom: f64, pan: P) -> R {
         let scale = (area.2 as f64 / self.base.w as f64)
             .min(area.3 as f64 / self.base.h as f64)
             .min(1.)
-            * self.zoom;
+            * zoom;
         let (w, h) = (
-            ((self.base.w as f64 * scale) as i32).max(1),
-            ((self.base.h as f64 * scale) as i32).max(1),
+            ((self.base.w as f64 * scale).round() as i32).max(1),
+            ((self.base.h as f64 * scale).round() as i32).max(1),
         );
-        let (mx, my) = (((w - area.2) / 2).max(0), ((h - area.3) / 2).max(0));
+        // It may go anywhere, as long as a piece stays in sight.
+        let limit = |size: i32, room: i32| ((size + room) / 2 - 80.min(size).min(room)).max(0);
+        let (mx, my) = (limit(w, area.2), limit(h, area.3));
         R(
-            area.0 + (area.2 - w) / 2 + self.pan.0.clamp(-mx, mx),
-            area.1 + (area.3 - h) / 2 + self.pan.1.clamp(-my, my),
+            area.0 + (area.2 - w) / 2 + pan.0.clamp(-mx, mx),
+            area.1 + (area.3 - h) / 2 + pan.1.clamp(-my, my),
             w,
             h,
         )
+    }
+    /// Moves the view, forgetting what goes beyond its limits.
+    pub fn pan_to(&mut self, area: R, pan: P) {
+        let (v, mid) = (self.place(area, self.zoom, pan), self.place(area, self.zoom, (0, 0)));
+        self.pan = (v.0 - mid.0, v.1 - mid.1);
+    }
+    /// One zoom step that keeps whatever is under `p` where it is.
+    pub fn zoom_at(&mut self, p: P, area: R, closer: bool) {
+        let mut zoom = if closer { self.zoom * 1.25 } else { self.zoom / 1.25 };
+        if !(0.25..=8.).contains(&zoom) {
+            return;
+        }
+        if (zoom - 1.).abs() < 1e-6 {
+            zoom = 1.;
+        }
+        let (old, mid) = (self.view(area), self.place(area, zoom, (0, 0)));
+        let to = |p: i32, from: i32, size: i32, next: i32| {
+            (p as f64 - (p - from) as f64 * next as f64 / size as f64).round() as i32
+        };
+        let mut pan = (
+            to(p.0, old.0, old.2, mid.2) - mid.0,
+            to(p.1, old.1, old.3, mid.3) - mid.1,
+        );
+        // Whole pixels add up to a small drift; the full view is exactly centred.
+        if zoom == 1. && pan.0.abs() <= 3 && pan.1.abs() <= 3 {
+            pan = (0, 0);
+        }
+        self.zoom = zoom;
+        self.pan_to(area, pan);
     }
     pub fn pixel(&self, p: P, v: R) -> P {
         let x = ((p.0 - v.0) as i64 * self.base.w as i64 / v.2 as i64) as i32;
@@ -238,6 +365,7 @@ impl Doc {
         self.layers.push(Rc::new(mark));
         self.selected = Some(self.layers.len() - 1);
         self.drag = None;
+        self.pull = None;
         self.text_moved = false;
         self.render();
         self.float = Some(next_rev());
@@ -322,6 +450,59 @@ impl Doc {
             self.image = None;
         }
     }
+    /// Left and top that put a box of this size in the middle of the capture.
+    pub fn middle(&self, b: R) -> P {
+        ((self.base.w - b.2) / 2, (self.base.h - b.3) / 2)
+    }
+    /// Brings a box to the centre lines it is close to, and says so in `pull`.
+    fn center(&mut self, mut b: R) -> R {
+        let (mut on, mut near) = ([false; 3], [0.0; 2]);
+        if self.reach > 0.0 {
+            let mid = self.middle(b);
+            let axes = [(&mut b.0, mid.0), (&mut b.1, mid.1)];
+            for (i, (at, mid)) in axes.into_iter().enumerate() {
+                let d = (*at - mid) as f32;
+                let left = attract(d, self.reach).round() as i32;
+                *at = mid + left;
+                on[i] = left == 0;
+                near[i] = (1.0 - (d.abs() / self.reach - 1.0) / 9.0).clamp(0.0, 1.0);
+            }
+        }
+        if let Some(pull) = &mut self.pull {
+            (pull.on, pull.near) = (on, near);
+        }
+        b
+    }
+    /// What is being done to a picture or text, once the mouse has really moved.
+    pub fn moving(&self) -> Option<DragKind> {
+        let (_, _, kind) = self.drag.as_ref()?;
+        (matches!(self.tool, Tool::Image | Tool::Text) && self.text_moved).then_some(*kind)
+    }
+    /// Tool that owns what is at `p`, if it is a text or a picture.
+    pub fn owner(&self, p: P) -> Option<Tool> {
+        // The handles of the selected one stick out and come first.
+        if let Some(m) = self.selected.and_then(|i| self.layers.get(i)) {
+            if m.tool == Tool::Text && Self::text_grip(m).inside(p) {
+                return Some(Tool::Text);
+            }
+            if matches!(self.grip(p), Some((_, DragKind::Resize | DragKind::Rotate))) {
+                return Some(Tool::Image);
+            }
+        }
+        let top = self.layers.iter().rev().find(|m| match m.tool {
+            Tool::Text => m.bounds.inside(p),
+            Tool::Image => {
+                let (lx, ly) = m.local(p);
+                lx.abs() <= m.bounds.2 as f32 / 2.0 && ly.abs() <= m.bounds.3 as f32 / 2.0
+            }
+            _ => false,
+        });
+        top.map(|m| m.tool)
+    }
+    fn text_grip(m: &Mark) -> R {
+        let r = m.bounds;
+        R(r.0 + r.2 - 9, r.1 + r.3 - 9, 20, 20)
+    }
     /// The picture at `p` and what dragging from there does to it.
     pub fn grip(&self, p: P) -> Option<(usize, DragKind)> {
         let image = |i: &usize| self.layers.get(*i).is_some_and(|m| m.tool == Tool::Image);
@@ -358,8 +539,8 @@ impl Doc {
         if self.tool == Tool::Text {
             if let Some(i) = self.selected {
                 if self.layers[i].tool == Tool::Text {
-                    let r = self.layers[i].bounds;
-                    if R(r.0 + r.2 - 9, r.1 + r.3 - 9, 20, 20).inside(p) {
+                    if Self::text_grip(&self.layers[i]).inside(p) {
+                        self.pull = None;
                         self.drag = Some((p, (*self.layers[i]).clone(), DragKind::Resize));
                         return false;
                     }
@@ -372,6 +553,7 @@ impl Doc {
             if let Some(i) = self.selected {
                 self.font = self.layers[i].font;
                 self.ink = self.layers[i].ink;
+                self.pull = Some(Pull::new(DragKind::Move, 0.0));
                 self.drag = Some((p, (*self.layers[i]).clone(), DragKind::Move));
                 return false;
             }
@@ -381,7 +563,9 @@ impl Doc {
             let grip = self.grip(p);
             self.selected = grip.map(|g| g.0);
             if let Some((i, kind)) = grip {
-                self.drag = Some((p, (*self.layers[i]).clone(), kind));
+                let m = &self.layers[i];
+                self.pull = Some(Pull::new(kind, m.angle));
+                self.drag = Some((p, (**m).clone(), kind));
                 self.float.get_or_insert_with(next_rev);
             }
             return false;
@@ -394,7 +578,7 @@ impl Doc {
         false
     }
     pub unsafe fn motion(&mut self, p: P) {
-        let Some((start, orig, kind)) = &self.drag else {
+        let Some((start, orig, kind)) = self.drag.clone() else {
             return;
         };
         if self.tool == Tool::Text {
@@ -404,7 +588,7 @@ impl Doc {
                 return;
             }
             let mut mark = orig.clone();
-            if *kind == DragKind::Resize {
+            if kind == DragKind::Resize {
                 mark.font.lfHeight = -(orig.font.lfHeight.abs() + dy).clamp(6, 600);
                 self.font = mark.font;
             } else {
@@ -412,6 +596,11 @@ impl Doc {
                     (orig.points[0].0 + dx).clamp(0, self.base.w - 1),
                     (orig.points[0].1 + dy).clamp(0, self.base.h - 1),
                 );
+                // The magnet works on the visible box; the text follows it.
+                let (at, b) = (mark.points[0], orig.bounds);
+                let off = (b.0 - orig.points[0].0, b.1 - orig.points[0].1);
+                let b = self.center(R(at.0 + off.0, at.1 + off.1, b.2, b.3));
+                mark.points[0] = (b.0 - off.0, b.1 - off.1);
             }
             if !self.text_moved {
                 self.checkpoint();
@@ -430,6 +619,7 @@ impl Doc {
                     }
                     mark.bounds.0 = (orig.bounds.0 + dx).clamp(-orig.bounds.2 + 12, self.base.w - 12);
                     mark.bounds.1 = (orig.bounds.1 + dy).clamp(-orig.bounds.3 + 12, self.base.h - 12);
+                    mark.bounds = self.center(mark.bounds);
                     mark.points[0] = (mark.bounds.0, mark.bounds.1);
                 }
                 DragKind::Resize => {
@@ -449,8 +639,18 @@ impl Doc {
                     mark.points[0] = (mark.bounds.0, mark.bounds.1);
                 }
                 DragKind::Rotate => {
+                    if p == start && !self.text_moved {
+                        return;
+                    }
                     let ang = (p.1 as f32 - cy).atan2(p.0 as f32 - cx).to_degrees() + 90.0;
-                    mark.angle = ang;
+                    mark.angle = half_turn(ang);
+                    if self.reach > 0.0 {
+                        mark.angle = attract(mark.angle, UPRIGHT);
+                    }
+                    if let Some(pull) = &mut self.pull {
+                        pull.angle = mark.angle;
+                        pull.on[2] = self.reach > 0.0 && mark.angle == 0.0;
+                    }
                 }
                 DragKind::Draw => return,
             }

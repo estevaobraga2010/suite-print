@@ -23,8 +23,10 @@ pub struct Studio {
     pub replay: bool,
     pub ready: bool,
     pub stopping: bool,
+    /// Seconds in memory. Never shown: the buffer always rolls, there is nothing
+    /// to wait for.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub buffered: u32,
-    pub elapsed: u32,
     pub note: String,
     pub bad: bool,
     pub hot: VideoKeys,
@@ -278,7 +280,6 @@ impl Studio {
             ready: false,
             stopping: false,
             buffered: 0,
-            elapsed: 0,
             note: String::new(),
             bad: false,
             hot: VideoKeys::load(&p.dir),
@@ -314,15 +315,7 @@ impl Studio {
             items.push(format!("{}  {:02}:{:02}", self.s(17), secs / 60, secs % 60));
         }
         if self.replay {
-            if self.buffered >= self.cfg.seconds {
-                items.push(format!(
-                    "Replay ↻ {:02}:{:02}",
-                    self.elapsed / 60,
-                    self.elapsed % 60
-                ));
-            } else {
-                items.push(format!("Replay {} / {} s", self.buffered, self.cfg.seconds));
-            }
+            items.push(self.s(33).into());
         }
         if items.is_empty() {
             self.s(14).into()
@@ -378,12 +371,12 @@ impl Studio {
                     if self.replay {
                         self.switched(REPLAY);
                     }
-                    self.tell(h, self.state(), false);
+                    // The screen already shows what is on.
+                    self.tell(h, String::new(), false);
                 }
-                Event::Buffer(n, elapsed) => {
+                Event::Buffer(n, _) => {
                     if self.replay {
                         self.buffered = n;
-                        self.elapsed = elapsed;
                     }
                 }
                 Event::Saved(p) => {
@@ -426,7 +419,6 @@ impl Studio {
         self.stopping = false;
         self.ready = false;
         self.buffered = 0;
-        self.elapsed = 0;
         KillTimer(h, POLL);
         self.icon(h);
         if self.exit {
@@ -498,7 +490,6 @@ impl Studio {
             } else {
                 self.replay = !self.replay;
                 self.buffered = 0;
-                self.elapsed = 0;
             }
             self.note.clear();
             self.bad = false;
@@ -509,7 +500,7 @@ impl Studio {
                 if self.ready {
                     self.switched(id);
                 }
-                self.tell(h, self.state(), false);
+                self.tell(h, String::new(), false);
             } else {
                 self.running = Some(record::start(self.cfg.clone(), self.rec, self.replay));
                 SetTimer(h, POLL, 300, None);
