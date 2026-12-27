@@ -41,10 +41,35 @@ O Suite Print captura a tela, edita a imagem, grava vídeo e salva os últimos s
 
 ## Instalar
 
+### Pelo navegador
+
 1. Baixe o instalador na [versão mais recente](../../releases/latest).
 2. Execute e siga o assistente. Se já houver uma instalação, ele mostra **Atualizar** e mantém suas capturas, o atalho e as preferências.
 
-Antes de atualizar, feche o aplicativo pelo ícone da bandeja, em **Sair**. Fechar a janela só o minimiza para a bandeja.
+### Pelo PowerShell
+
+Como o repositório é privado, use uma conta do GitHub com acesso a ele. Na primeira vez, instale o programa do GitHub:
+
+```powershell
+winget install --id GitHub.cli --exact
+```
+
+Abra uma janela nova do PowerShell e entre na sua conta:
+
+```powershell
+gh auth login --hostname github.com --git-protocol https --web
+```
+
+Depois, baixe e abra o instalador. Para atualizar no futuro, basta repetir esta parte:
+
+```powershell
+gh release download -R estevaobraga2010/suite-print --pattern "*.exe" --dir "$env:TEMP\SuitePrint" --clobber
+& (Get-ChildItem "$env:TEMP\SuitePrint\*.exe" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+```
+
+### Antes de atualizar
+
+Feche o aplicativo pelo ícone da bandeja, em **Sair**. Fechar a janela só o minimiza para a bandeja.
 
 **Requisitos:** Windows 10 ou 11 de 64 bits. Gravação e replay precisam de uma GPU NVIDIA com NVENC. Captura e editor funcionam sem ela.
 
@@ -72,12 +97,23 @@ Todos podem ser trocados no aplicativo. As teclas do editor estão no [manual](d
 
 O aplicativo é escrito em Rust, com Win32, DXGI, Direct3D 11 e GDI+. O instalador é C# e usa o .NET Framework do Windows.
 
-O FFmpeg fica no Git LFS: instale o [Git LFS](https://git-lfs.com) antes de clonar.
+> [!NOTE]
+> Esta parte é só para quem vai mexer no código. Para usar o aplicativo, veja [Instalar](#instalar).
 
-Para compilar, instale o Rust estável x86_64 para Windows e o .NET Framework 4.x e rode no PowerShell:
+É preciso ter o [Git](https://git-scm.com) com [Git LFS](https://git-lfs.com), o [Rust](https://rustup.rs) e o .NET Framework 4.x, que já vem no Windows. O projeto usa a versão GNU do Rust:
 
 ```powershell
-.\Build.ps1
+rustup toolchain install stable-x86_64-pc-windows-gnu
+```
+
+Baixe o código e gere o aplicativo e o instalador:
+
+```powershell
+git lfs install
+git clone https://github.com/estevaobraga2010/suite-print.git
+cd suite-print
+rustup override set stable-x86_64-pc-windows-gnu
+powershell -ExecutionPolicy Bypass -File .\Build.ps1
 ```
 
 O script roda os testes, gera `Suite Print.exe` e `Instalador\Suite Print Setup.exe` e confere se o instalador contém o mesmo executável. Use `-Offline` se as dependências do Cargo já estiverem em cache.
