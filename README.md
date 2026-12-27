@@ -48,30 +48,20 @@ O Suite Print captura a tela, edita a imagem, grava vídeo e salva os últimos s
 
 ### Pelo PowerShell
 
-Como o repositório é privado, use uma conta do GitHub com acesso a ele. Na primeira vez, instale o programa do GitHub:
+Cole no PowerShell para baixar a versão mais recente e abrir o instalador. O mesmo comando serve para atualizar:
 
 ```powershell
-winget install --id GitHub.cli --exact
-```
-
-Abra uma janela nova do PowerShell e entre na sua conta:
-
-```powershell
-gh auth login --hostname github.com --git-protocol https --web
-```
-
-Depois, baixe e abra o instalador. Para atualizar no futuro, basta repetir esta parte:
-
-```powershell
-gh release download -R estevaobraga2010/suite-print --pattern "*.exe" --dir "$env:TEMP\SuitePrint" --clobber
-& (Get-ChildItem "$env:TEMP\SuitePrint\*.exe" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+$ProgressPreference = 'SilentlyContinue'
+$setup = "$env:TEMP\SuitePrintSetup.exe"
+Invoke-WebRequest 'https://github.com/estevaobraga2010/suite-print/releases/latest/download/SuitePrintSetup.exe' -OutFile $setup -UseBasicParsing
+& $setup
 ```
 
 ### Antes de atualizar
 
 Feche o aplicativo pelo ícone da bandeja, em **Sair**. Fechar a janela só o minimiza para a bandeja.
 
-**Requisitos:** Windows 10 ou 11 de 64 bits. Gravação e replay precisam de uma GPU NVIDIA com NVENC. Captura e editor funcionam sem ela.
+**Requisitos:** Windows 10 (versão 2004 ou mais recente) ou Windows 11, de 64 bits. Gravação e replay precisam de uma GPU NVIDIA com NVENC. Captura e editor funcionam sem ela.
 
 As capturas ficam em `Imagens\Suite Print` e os vídeos em `Vídeos\Suite Print`.
 
@@ -131,8 +121,6 @@ O script roda os testes, gera `Suite Print.exe` e `Instalador\Suite Print Setup.
 Depois do build, `tests\Installer.ps1` testa instalação e atualização com uma chave temporária no Registro, sem tocar na instalação real.
 
 O teste `cargo test --bin suiteprint live_game_window -- --ignored --nocapture` abre uma janela em tela cheia e precisa de um desktop desbloqueado. Um jogo em tela cheia exclusiva requer validação no próprio jogo.
-
-As orientações de código e design estão em [CLAUDE.md](CLAUDE.md).
 
 ## Licenças de terceiros
 
