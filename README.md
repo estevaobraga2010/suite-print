@@ -1,0 +1,104 @@
+<p align="center">
+  <img src="docs/images/banner.png" alt="Suite Print: captura, edição, gravação e replay em um só aplicativo">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-2.1.2-2B65FF" alt="Versão 2.1.2">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2B65FF" alt="Windows 10 e 11">
+  <img src="https://img.shields.io/badge/feito%20em-Rust-FF2D46" alt="Feito em Rust">
+  <img src="https://img.shields.io/badge/idiomas-5-00E676" alt="5 idiomas">
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><b>Baixar</b></a> ·
+  <a href="docs/MANUAL.md"><b>Manual</b></a> ·
+  <a href="#atalhos"><b>Atalhos</b></a> ·
+  <a href="#desenvolvimento"><b>Desenvolvimento</b></a>
+</p>
+
+O Suite Print captura a tela, edita a imagem, grava vídeo e salva os últimos segundos do jogo. Os arquivos ficam no seu computador.
+
+## Recursos
+
+| | |
+| --- | --- |
+| **Captura** | Recorte uma área ou pegue a tela inteira por atalho, com temporizador. Funciona com jogos em tela cheia. |
+| **Editor** | Pincel com suavização, setas, retângulos, texto, imagens e borracha. Cada item continua editável até salvar. |
+| **Gravação** | Vídeo MP4 de 720p a 4K, a 30 ou 60 quadros por segundo, em H.264 ou HEVC, codificado pela GPU. |
+| **Replay** | Guarda sempre os últimos 5 a 120 segundos na memória. Um atalho salva o trecho sem interromper nada. |
+| **Som** | Som do computador ou só do jogo, com microfone opcional. |
+| **Idiomas** | Português, inglês, russo, chinês e japonês. |
+
+## Imagens
+
+### Editor
+
+<img src="docs/images/editor.png" alt="Editor com uma paisagem marcada por texto, seta e retângulo">
+
+### Gravação e replay
+
+<img src="docs/images/gravando.png" alt="Painel com gravação e replay ligados e as opções de captura, vídeo, áudio e replay">
+
+## Instalar
+
+1. Baixe o instalador na [versão mais recente](../../releases/latest).
+2. Execute e siga o assistente. Se já houver uma instalação, ele mostra **Atualizar** e mantém suas capturas, o atalho e as preferências.
+
+Antes de atualizar, feche o aplicativo pelo ícone da bandeja, em **Sair**. Fechar a janela só o minimiza para a bandeja.
+
+**Requisitos:** Windows 10 ou 11 de 64 bits. Gravação e replay precisam de uma GPU NVIDIA com NVENC. Captura e editor funcionam sem ela.
+
+As capturas ficam em `Imagens\Suite Print` e os vídeos em `Vídeos\Suite Print`.
+
+<details>
+<summary>Usar sem instalar</summary>
+
+Depois de [compilar](#desenvolvimento), mantenha `Suite Print.exe` e a pasta `Media` juntos e abra o executável. As capturas ficam em `Capturas` e os vídeos em `Videos`, ao lado dele.
+
+</details>
+
+## Atalhos
+
+| Atalho padrão | Função |
+| --- | --- |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd> | Capturar a tela |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F8</kbd> | Iniciar ou parar a gravação |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F9</kbd> | Ligar ou desligar o replay |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F10</kbd> | Salvar os últimos segundos |
+
+Todos podem ser trocados no aplicativo. As teclas do editor estão no [manual](docs/MANUAL.md#capturar-e-editar).
+
+## Desenvolvimento
+
+O aplicativo é escrito em Rust, com Win32, DXGI, Direct3D 11 e GDI+. O instalador é C# e usa o .NET Framework do Windows.
+
+O FFmpeg fica no Git LFS: instale o [Git LFS](https://git-lfs.com) antes de clonar.
+
+Para compilar, instale o Rust estável x86_64 para Windows e o .NET Framework 4.x e rode no PowerShell:
+
+```powershell
+.\Build.ps1
+```
+
+O script roda os testes, gera `Suite Print.exe` e `Instalador\Suite Print Setup.exe` e confere se o instalador contém o mesmo executável. Use `-Offline` se as dependências do Cargo já estiverem em cache.
+
+| Pasta | Conteúdo |
+| --- | --- |
+| `src` | Aplicativo, testes e o programa que grava ícone e versão no executável |
+| `setup` | Assistente de instalação |
+| `assets` | Ícone, gerado por `node tools/icon.mjs`, e fonte Inter |
+| `Media` | FFmpeg e suas licenças |
+| `docs` | Manual e imagens do README |
+| `tools` | Geradores do ícone, do banner e da cena de exemplo |
+| `tests` | Teste do instalador. `fixtures` guarda a versão 1.0.0, usada para testar a atualização |
+
+Depois do build, `tests\Installer.ps1` testa instalação e atualização com uma chave temporária no Registro, sem tocar na instalação real.
+
+O teste `cargo test --bin suiteprint live_game_window -- --ignored --nocapture` abre uma janela em tela cheia e precisa de um desktop desbloqueado. Um jogo em tela cheia exclusiva requer validação no próprio jogo.
+
+As orientações de código e design estão em [CLAUDE.md](CLAUDE.md).
+
+## Licenças de terceiros
+
+- FFmpeg, usado como executável separado: LGPL 3. Veja `Media\FFmpeg.txt` e `Media\LICENSE.txt`.
+- Fonte Inter: SIL OFL 1.1. Veja `assets\fonts\LICENSE.txt`.

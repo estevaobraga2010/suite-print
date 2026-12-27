@@ -26,7 +26,7 @@ class InstallerTest
             Verify(Hash(Path.Combine(dir,@"Media\ffmpeg.exe"))==Hash(@"Media\ffmpeg.exe"),"FFmpeg embedded checksum");
             Setup.RemoveMedia(dir);
             File.WriteAllText(capture,"preserve");
-            File.Copy(@"..\Suite Print.exe",app,true);
+            File.Copy(@"tests\fixtures\SuitePrint-1.0.0.exe",app,true);
             string before=Hash(app);
             Setup.language=0;
             using(var locked=new FileStream(un,FileMode.Open,FileAccess.Read,FileShare.Read)){

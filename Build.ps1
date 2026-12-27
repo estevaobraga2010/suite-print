@@ -13,8 +13,31 @@ try {
     }
     $flags=@('--locked')
     if($Offline){ $flags+='--offline' }
-    & cargo test @flags --bin suiteprint -- --test-threads=1
-    if($LASTEXITCODE){throw 'Tests failed'}
+    $messages=& cargo test @flags --bin suiteprint --no-run --message-format=json-render-diagnostics
+    if($LASTEXITCODE){throw 'Test build failed'}
+    $runner=$messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'suiteprint' -and $_.executable } | Select-Object -Last 1 -ExpandProperty executable
+    if(!$runner){throw 'Test executable not found'}
+    # The two slow tests run next to the others. render_ui stays with the rest: it reads a file written by editor_roundtrip.
+    $slow='tests::transitions_settle','tests::transitions_settle_editor'
+    $groups=@("--exact $($slow[0])","--exact $($slow[1])","--exact --skip $($slow[0]) --skip $($slow[1]) --test-threads=1")
+    New-Item -ItemType Directory -Path 'target\qa' -Force | Out-Null
+    $jobs=for($i=0;$i -lt $groups.Count;$i++){
+        $log="$PWD\target\qa\tests-$i.log"
+        $process=Start-Process -FilePath $runner -ArgumentList $groups[$i] -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+        $null=$process.Handle # Keeps ExitCode available in PowerShell 5.1
+        [pscustomobject]@{Process=$process;Log=$log}
+    }
+    $passed=0; $failed=$false
+    foreach($job in $jobs){
+        $job.Process.WaitForExit()
+        $text=[IO.File]::ReadAllText($job.Log)
+        if($job.Process.ExitCode -ne 0){ $failed=$true; Write-Host $text; Write-Host ([IO.File]::ReadAllText("$($job.Log).err")) }
+        if($text -match '(\d+) passed'){ $passed+=[int]$Matches[1] }
+    }
+    if($failed){throw 'Tests failed'}
+    $expected=@(& $runner --list | Where-Object { $_ -match ': test$' }).Count - @(& $runner --list --ignored | Where-Object { $_ -match ': test$' }).Count
+    if($passed -ne $expected){throw "Only $passed of $expected tests ran"}
+    Write-Host "$passed tests passed"
     & cargo build @flags --release
     if($LASTEXITCODE){throw 'Rust build failed'}
     & .\target\release\package.exe

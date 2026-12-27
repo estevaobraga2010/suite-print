@@ -2076,3 +2076,82 @@ fn frame_pace() {
         gp::GdiplusShutdown(token);
     }
 }
+/// Draws the pictures of the README with an example scene. Uses no screen, sound or GPU,
+/// only the three video shortcuts for a moment.
+#[test]
+#[ignore]
+fn readme_images() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            // Factory settings, so that nothing personal shows up.
+            let cfg = &mut a.studio.cfg;
+            (cfg.seconds, cfg.fps, cfg.rate, cfg.game, cfg.res, cfg.hevc, cfg.vbr) = record::Config::parse_prefs("");
+            a.studio.hot.values = std::array::from_fn(bindings::Binding::default_for);
+            a.studio.hot.register(null_mut());
+            assert!((0..3).all(|i| a.studio.hot.active(i)), "close Suite Print first");
+            (a.studio.lang, a.cfg.lang, a.cfg.quick) = (1, 1, false);
+            (a.key, a.mods, a.error) = (83, 6, false);
+            a.status = "Atalho ativo: Ctrl + Shift + S".into();
+            a.studio.mic.device = Some(("x".into(), "Microfone USB".into()));
+            let icon = LoadImageW(
+                null_mut(),
+                wide("assets/SuitePrint.ico").as_ptr(),
+                IMAGE_ICON,
+                44,
+                44,
+                LR_LOADFROMFILE,
+            );
+            assert!(!icon.is_null());
+            a.size = (ui::W, ui::H);
+            let panel = Surface::new(ui::W, ui::H).unwrap();
+            (a.studio.rec, a.studio.replay, a.studio.buffered) = (true, true, 30);
+            a.studio.start = std::time::Instant::now() - std::time::Duration::from_secs(754);
+            a.studio.mic.on = true;
+            a.studio.mic.pretend(0.7, false);
+            ui::paint(&mut a, panel.dc);
+            // The icon resource only exists in the final executable.
+            fill(panel.dc, R(20, 20, 44, 44), 0);
+            DrawIconEx(panel.dc, 20, 20, icon, 44, 44, 0, null_mut(), DI_NORMAL);
+            assert!(panel.save(Path::new("docs/images/gravando.png")));
+            DestroyIcon(icon);
+            a.studio.hot.release(null_mut());
+
+            let mut d = Doc::new(Surface::new(960, 500).unwrap()).unwrap();
+            d.insert_image_centered(Rc::new(Image::open(Path::new("tests/fixtures/scene.png")).unwrap()));
+            Rc::make_mut(&mut d.layers[0]).bounds = R(0, 0, 960, 500);
+            d.selected = None;
+            for (tool, ink, width, from, to) in [
+                (Tool::Box, 0xffc21a, 5, (560, 190), (722, 334)),
+                (Tool::Arrow, 0xff2d46, 9, (470, 96), (556, 184)),
+            ] {
+                d.set(tool);
+                (d.ink, d.width, d.style) = (ink, width, 0);
+                let mut mark = d.mark(from);
+                mark.points = vec![from, to];
+                d.layers.push(Rc::new(mark));
+            }
+            d.set(Tool::Text);
+            d.ink = 0xffffff;
+            d.font.lfHeight = -40;
+            d.font.lfWeight = 700;
+            let mut note = d.mark((190, 40));
+            note.caption = "Pôr do sol aqui".into();
+            d.layers.push(Rc::new(note));
+            d.render();
+            d.selected = Some(d.layers.len() - 1);
+            a.doc = Some(d);
+            a.mode = Mode::Editor;
+            a.size = (1140, 720);
+            a.mouse = (-1, -1);
+            let editor = Surface::new(1140, 720).unwrap();
+            ui::paint(&mut a, editor.dc);
+            assert!(editor.save(Path::new("docs/images/editor.png")));
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
