@@ -1,4 +1,5 @@
 use super::*;
+use sprite::Image;
 use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -136,6 +137,9 @@ pub struct Doc {
     pub pan: P,
     /// Changes whenever `composed` does. Never repeats, not even across documents.
     pub rev: usize,
+    /// Set while everything except the selected picture stays the same, so the
+    /// screen can move it alone. Never repeats either.
+    pub float: Option<usize>,
 }
 fn next_rev() -> usize {
     use std::sync::atomic::*;
@@ -169,6 +173,7 @@ impl Doc {
             zoom: 1.,
             pan: (0, 0),
             rev: next_rev(),
+            float: None,
         })
     }
     pub fn view(&self, area: R) -> R {
@@ -193,6 +198,11 @@ impl Doc {
         let y = ((p.1 - v.1) as i64 * self.base.h as i64 / v.3 as i64) as i32;
         (x.clamp(0, self.base.w - 1), y.clamp(0, self.base.h - 1))
     }
+    /// Same as `pixel`, also outside the image, so a drag never stops short.
+    pub fn free(&self, p: P, v: R) -> P {
+        let at = |n: i32, size: i32, view: i32| (n as f64 * size as f64 / view as f64).round() as i32;
+        (at(p.0 - v.0, self.base.w, v.2), at(p.1 - v.1, self.base.h, v.3))
+    }
     pub fn mark(&self, p: P) -> Mark {
         Mark {
             tool: self.tool,
@@ -211,10 +221,10 @@ impl Doc {
         let max_w = (self.base.w as f64 * 0.72).max(24.0);
         let max_h = (self.base.h as f64 * 0.72).max(24.0);
         let scale = 1.0f64
-            .min(max_w / im.1 as f64)
-            .min(max_h / im.2 as f64);
-        let w = ((im.1 as f64 * scale).round() as i32).max(24).min(self.base.w);
-        let h = ((im.2 as f64 * scale).round() as i32).max(24).min(self.base.h);
+            .min(max_w / im.w as f64)
+            .min(max_h / im.h as f64);
+        let w = ((im.w as f64 * scale).round() as i32).max(24).min(self.base.w);
+        let h = ((im.h as f64 * scale).round() as i32).max(24).min(self.base.h);
         let x = (self.base.w - w) / 2;
         let y = (self.base.h - h) / 2;
         let mut mark = self.mark((x, y));
@@ -230,6 +240,7 @@ impl Doc {
         self.drag = None;
         self.text_moved = false;
         self.render();
+        self.float = Some(next_rev());
     }
     pub fn can(&self, redo: bool) -> bool {
         !if redo { &self.redo } else { &self.undo }.is_empty()
@@ -258,9 +269,30 @@ impl Doc {
     }
     pub unsafe fn render(&mut self) {
         self.rev = next_rev();
+        self.float = None;
         let dc = self.composed.dc;
         self.base.draw(dc, R(0, 0, self.base.w, self.base.h));
-        for l in &mut self.layers {
+        Self::stack(dc, &mut self.layers);
+    }
+    /// What is below layer `i`, and what is above it over black and over white.
+    pub unsafe fn split(&self, i: usize) -> Option<(Surface, Option<(Surface, Surface)>)> {
+        let all = R(0, 0, self.base.w, self.base.h);
+        let below = self.base.crop(all)?;
+        Self::stack(below.dc, &mut self.layers[..i].to_vec());
+        let mut rest = self.layers[i + 1..].to_vec();
+        if rest.is_empty() {
+            return Some((below, None));
+        }
+        let mut over = |c| {
+            let s = Surface::new(all.2, all.3)?;
+            fill(s.dc, all, c);
+            Self::stack(s.dc, &mut rest);
+            Some(s)
+        };
+        Some((below, Some((over(0)?, over(0xffffff)?))))
+    }
+    unsafe fn stack(dc: HDC, layers: &mut [Layer]) {
+        for l in layers {
             if l.tool == Tool::Pen {
                 path(dc, &l.points, l.ink, l.width, l.style);
                 continue;
@@ -290,6 +322,38 @@ impl Doc {
             self.image = None;
         }
     }
+    /// The picture at `p` and what dragging from there does to it.
+    pub fn grip(&self, p: P) -> Option<(usize, DragKind)> {
+        let image = |i: &usize| self.layers.get(*i).is_some_and(|m| m.tool == Tool::Image);
+        if let Some(i) = self.selected.filter(image) {
+            let m = &self.layers[i];
+            let (lx, ly) = m.local(p);
+            let (hw, hh) = (m.bounds.2 as f32 / 2.0, m.bounds.3 as f32 / 2.0);
+            let handle_r = 16.0_f32;
+            let rot_dist = (m.bounds.2.max(m.bounds.3) as f32 * 0.08).clamp(24.0, 48.0);
+            // Rotation handle above top-center
+            if (lx).hypot(ly + hh + rot_dist) <= handle_r + 6.0 {
+                return Some((i, DragKind::Rotate));
+            }
+            // 4 corner resize handles
+            for (cx, cy) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
+                if (lx - cx).hypot(ly - cy) <= handle_r {
+                    return Some((i, DragKind::Resize));
+                }
+            }
+            if lx.abs() <= hw && ly.abs() <= hh {
+                return Some((i, DragKind::Move));
+            }
+        }
+        // Another picture
+        let i = self.layers.iter().rposition(|m| {
+            let (lx, ly) = m.local(p);
+            m.tool == Tool::Image
+                && lx.abs() <= m.bounds.2 as f32 / 2.0
+                && ly.abs() <= m.bounds.3 as f32 / 2.0
+        })?;
+        Some((i, DragKind::Move))
+    }
     pub unsafe fn start(&mut self, p: P) -> bool {
         if self.tool == Tool::Text {
             if let Some(i) = self.selected {
@@ -314,45 +378,12 @@ impl Doc {
             return true;
         }
         if self.tool == Tool::Image {
-            if let Some(i) = self.selected {
-                let m = &self.layers[i];
-                if m.tool == Tool::Image {
-                    let (lx, ly) = m.local(p);
-                    let (hw, hh) = (m.bounds.2 as f32 / 2.0, m.bounds.3 as f32 / 2.0);
-                    let handle_r = 16.0_f32;
-                    let rot_dist = (m.bounds.2.max(m.bounds.3) as f32 * 0.08).clamp(24.0, 48.0);
-                    // Rotation handle above top-center
-                    if (lx).hypot(ly + hh + rot_dist) <= handle_r + 6.0 {
-                        self.drag = Some((p, (**m).clone(), DragKind::Rotate));
-                        return false;
-                    }
-                    // 4 corner resize handles
-                    for (cx, cy) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
-                        if (lx - cx).hypot(ly - cy) <= handle_r {
-                            self.drag = Some((p, (**m).clone(), DragKind::Resize));
-                            return false;
-                        }
-                    }
-                    // Inside body -> move
-                    if lx.abs() <= hw && ly.abs() <= hh {
-                        self.drag = Some((p, (**m).clone(), DragKind::Move));
-                        return false;
-                    }
-                }
+            let grip = self.grip(p);
+            self.selected = grip.map(|g| g.0);
+            if let Some((i, kind)) = grip {
+                self.drag = Some((p, (*self.layers[i]).clone(), kind));
+                self.float.get_or_insert_with(next_rev);
             }
-            // Check clicking another inserted image layer
-            if let Some(i) = self.layers.iter().rposition(|m| {
-                if m.tool != Tool::Image {
-                    return false;
-                }
-                let (lx, ly) = m.local(p);
-                lx.abs() <= m.bounds.2 as f32 / 2.0 && ly.abs() <= m.bounds.3 as f32 / 2.0
-            }) {
-                self.selected = Some(i);
-                self.drag = Some((p, (*self.layers[i]).clone(), DragKind::Move));
-                return false;
-            }
-            self.selected = None;
             return false;
         }
         let mark = self.mark(p);
@@ -428,6 +459,8 @@ impl Doc {
                 self.text_moved = true;
             }
             self.layers[i] = Rc::new(mark);
+            // The screen moves the picture alone; the document follows on release.
+            return;
         } else if let Some(last) = self.layers.last_mut() {
             let mark = Rc::make_mut(last);
             if mark.points.last() == Some(&p) {
@@ -442,7 +475,13 @@ impl Doc {
     }
 
     pub unsafe fn finish(&mut self) {
+        let picture = self.tool == Tool::Image && self.text_moved;
         self.drag = None;
         self.text_moved = false;
+        if picture {
+            let float = self.float;
+            self.render();
+            self.float = float;
+        }
     }
 }

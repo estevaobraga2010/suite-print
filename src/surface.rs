@@ -44,7 +44,7 @@ pub struct Surface {
     pub dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
-    bits: *mut u32,
+    pub bits: *mut u32,
     pub w: i32,
     pub h: i32,
 }
@@ -92,6 +92,13 @@ impl Surface {
     pub unsafe fn pixels(&mut self) -> &mut [u32] {
         GdiFlush();
         std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize)
+    }
+    /// The pixels, to be read from any thread.
+    pub fn view(&self) -> &[u32] {
+        unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts(self.bits, (self.w * self.h) as usize)
+        }
     }
     /// Mixes black over everything; `alpha` from 0 to 255.
     pub unsafe fn dim(&mut self, alpha: u8) {
@@ -188,75 +195,6 @@ impl Surface {
         false
     }
 }
-pub struct Image(pub *mut gp::GpImage, pub i32, pub i32);
-impl Drop for Image {
-    fn drop(&mut self) {
-        unsafe {
-            gp::GdipDisposeImage(self.0);
-        }
-    }
-}
-impl Image {
-    pub unsafe fn open(path: &Path) -> Option<Self> {
-        let mut im = null_mut();
-        if gp::GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut im) != 0 {
-            return None;
-        }
-        let (mut w, mut h) = (0, 0);
-        gp::GdipGetImageWidth(im, &mut w);
-        gp::GdipGetImageHeight(im, &mut h);
-        let mut clone = null_mut();
-        // Materialize the image in memory so the source file can be moved or deleted.
-        let ok = w > 0
-            && h > 0
-            && w as u64 * h as u64 <= 100_000_000
-            && gp::GdipCloneBitmapAreaI(0, 0, w as i32, h as i32, 0x26200a, im.cast(), &mut clone)
-                == 0;
-        gp::GdipDisposeImage(im);
-        ok.then(|| Image(clone.cast(), w as i32, h as i32))
-    }
-    pub unsafe fn draw(&self, dc: HDC, r: R) {
-        self.draw_rotated(
-            dc,
-            r.0 as f32 + r.2 as f32 / 2.0,
-            r.1 as f32 + r.3 as f32 / 2.0,
-            r.2 as f32,
-            r.3 as f32,
-            0.0,
-        );
-    }
-    pub unsafe fn draw_rotated(&self, dc: HDC, cx: f32, cy: f32, w: f32, h: f32, angle_deg: f32) {
-        let mut g = null_mut();
-        if gp::GdipCreateFromHDC(dc, &mut g) == 0 {
-            gp::GdipSetInterpolationMode(g, 7);
-            gp::GdipSetSmoothingMode(g, 4);
-            let mut state = 0u32;
-            if angle_deg.abs() > 0.01 && gp::GdipSaveGraphics(g, &mut state) == 0 {
-                gp::GdipTranslateWorldTransform(g, cx, cy, 0);
-                gp::GdipRotateWorldTransform(g, angle_deg, 0);
-                gp::GdipDrawImageRectI(
-                    g,
-                    self.0,
-                    (-w / 2.0).round() as i32,
-                    (-h / 2.0).round() as i32,
-                    w.round().max(1.0) as i32,
-                    h.round().max(1.0) as i32,
-                );
-                gp::GdipRestoreGraphics(g, state);
-            } else {
-                gp::GdipDrawImageRectI(
-                    g,
-                    self.0,
-                    (cx - w / 2.0).round() as i32,
-                    (cy - h / 2.0).round() as i32,
-                    w.round().max(1.0) as i32,
-                    h.round().max(1.0) as i32,
-                );
-            }
-            gp::GdipDeleteGraphics(g);
-        }
-    }
-}
 pub unsafe fn fill(dc: HDC, r: R, c: u32) {
     let b = CreateSolidBrush(bgr(c));
     FillRect(dc, &r.win(), b);
@@ -279,7 +217,7 @@ pub struct Pose {
 }
 /// Moves each colour of `a` towards `b`; `t` goes from 0 to 256.
 #[inline(always)]
-fn blend(a: u32, b: u32, t: u32) -> u32 {
+pub fn blend(a: u32, b: u32, t: u32) -> u32 {
     const M: u32 = 0x00ff_00ff;
     let n = 256 - t;
     let rb = ((a & M) * n + (b & M) * t) >> 8 & M;
@@ -510,10 +448,6 @@ thread_local! {static FONTS: RefCell<Fonts> = RefCell::default();}
 unsafe fn cached(face: Face) -> HFONT {
     FONTS.with(|f| *f.borrow_mut().faces.entry(face).or_insert_with(|| face.create()))
 }
-/// Interface font for `s`. The caller deletes it.
-pub unsafe fn ui_font(size: i32, bold: bool, s: &str) -> HFONT {
-    Face::of(size, bold, s).create()
-}
 /// Draws wrapped text and returns the height it needs.
 pub unsafe fn wrap_label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32) -> i32 {
     let old = SelectObject(dc, cached(Face::of(size, bold, s)));
@@ -544,7 +478,7 @@ pub unsafe fn frame(
     }
     gp::GdipSetSmoothingMode(g, 4);
     let mut pen = null_mut();
-    if gp::GdipCreatePen1(0xff00_0000 | ink, stroke, 2, &mut pen) == 0 {
+    if gp::GdipCreatePen1(opaque(ink), stroke, 2, &mut pen) == 0 {
         let mut state = 0u32;
         if angle_deg.abs() > 0.01 && gp::GdipSaveGraphics(g, &mut state) == 0 {
             gp::GdipTranslateWorldTransform(g, cx, cy, 0);
@@ -565,7 +499,7 @@ pub unsafe fn line_f(dc: HDC, x1: f32, y1: f32, x2: f32, y2: f32, ink: u32, stro
     }
     gp::GdipSetSmoothingMode(g, 4);
     let mut pen = null_mut();
-    if gp::GdipCreatePen1(0xff00_0000 | ink, stroke, 2, &mut pen) == 0 {
+    if gp::GdipCreatePen1(opaque(ink), stroke, 2, &mut pen) == 0 {
         let pts = [
             gp::PointF { X: x1, Y: y1 },
             gp::PointF { X: x2, Y: y2 },
@@ -685,6 +619,14 @@ pub unsafe fn label_at(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, al
             | DT_END_ELLIPSIS
             | align,
     );
+    SelectObject(dc, old);
+}
+/// Text in any installed font, on one line.
+pub unsafe fn sample(dc: HDC, r: R, s: &str, font: HFONT, c: u32, format: u32) {
+    let old = SelectObject(dc, font);
+    SetTextColor(dc, bgr(c));
+    SetBkMode(dc, TRANSPARENT as _);
+    DrawTextW(dc, wide(s).as_ptr(), -1, &mut r.win(), DT_NOPREFIX | format);
     SelectObject(dc, old);
 }
 pub unsafe fn path(dc: HDC, pts: &[P], ink: u32, width: i32, style: usize) {

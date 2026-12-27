@@ -32,6 +32,8 @@ pub struct Studio {
     pub target: Option<(u32, String)>,
     pub lang: usize,
     pub exit: bool,
+    /// What the window should announce.
+    pub news: Vec<News>,
 }
 fn label(i: usize, lang: usize) -> &'static str {
     const TEXT: &[[&str; 5]] = &[
@@ -203,6 +205,15 @@ fn label(i: usize, lang: usize) -> &'static str {
             "仅所选程序声音。",
             "選択したアプリの音声のみ。",
         ],
+        ["Recording started", "Gravação iniciada", "Запись началась", "开始录制", "録画を開始"],
+        ["Recording stopped", "Gravação encerrada", "Запись остановлена", "录制已停止", "録画を停止"],
+        ["Recording saved", "Gravação salva", "Запись сохранена", "录制已保存", "録画を保存しました"],
+        ["Replay on", "Replay ligado", "Повтор включён", "回放已开启", "リプレイ開始"],
+        ["Capture saved", "Captura salva", "Снимок сохранён", "截图已保存", "画像を保存しました"],
+        ["Could not save", "Não foi possível salvar", "Не удалось сохранить", "保存失败", "保存できません"],
+        ["Clip saved", "Clipe salvo", "Клип сохранён", "片段已保存", "クリップを保存しました"],
+        ["Video problem", "Problema no vídeo", "Ошибка видео", "视频出错", "動画のエラー"],
+        ["Notice", "Aviso", "Внимание", "提示", "お知らせ"],
     ];
     TEXT[i][lang]
 }
@@ -275,6 +286,7 @@ impl Studio {
             target: None,
             lang: p.lang,
             exit: false,
+            news: vec![],
         }
     }
 
@@ -329,12 +341,27 @@ impl Studio {
     unsafe fn tell(&mut self, h: HWND, text: String, bad: bool) {
         self.bad = bad;
         self.note = text;
-        self.icon(h, &self.note);
+        self.icon(h);
     }
-    pub unsafe fn icon(&self, h: HWND, text: &str) {
+    fn report(&mut self, topic: Topic, title: usize, detail: String) {
+        let title = self.s(title).into();
+        self.news.push(News { topic, title, detail });
+    }
+    /// Announces recording or replay, whichever has just changed.
+    fn switched(&mut self, id: usize) {
+        match (id, self.rec, self.replay) {
+            (REC, true, _) => self.report(Topic::Rec, 30, String::new()),
+            (REC, false, _) => self.report(Topic::Rec, 31, self.s(16).into()),
+            (_, _, true) => {
+                let keep = format!("{}: {} s", self.s(12), self.cfg.seconds);
+                self.report(Topic::Replay, 33, keep)
+            }
+            _ => self.report(Topic::Replay, 27, String::new()),
+        }
+    }
+    pub unsafe fn icon(&self, h: HWND) {
         video_tray(
             h,
-            text,
             &format!("Suite Print • {}", self.state()),
             self.rec,
             self.replay,
@@ -345,6 +372,12 @@ impl Studio {
             match evt {
                 Event::Ready => {
                     self.ready = true;
+                    if self.rec {
+                        self.switched(REC);
+                    }
+                    if self.replay {
+                        self.switched(REPLAY);
+                    }
                     self.tell(h, self.state(), false);
                 }
                 Event::Buffer(n, elapsed) => {
@@ -353,17 +386,23 @@ impl Studio {
                         self.elapsed = elapsed;
                     }
                 }
-                Event::Saved(p) => self.tell(
-                    h,
-                    format!(
-                        "{} • {}",
-                        self.s(22),
-                        p.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                    false,
-                ),
-                Event::Fail(e) => self.tell(h, e, true),
-                Event::Info(e) => self.tell(h, e, false),
+                Event::Saved(p) => {
+                    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.tell(h, format!("{} • {name}", self.s(22)), false);
+                    if name.starts_with("Clip") {
+                        self.report(Topic::Clip, 36, name);
+                    } else {
+                        self.report(Topic::Rec, 32, name);
+                    }
+                }
+                Event::Fail(e) => {
+                    self.report(Topic::Fail, 37, e.clone());
+                    self.tell(h, e, true);
+                }
+                Event::Info(e) => {
+                    self.report(Topic::Fail, 38, e.clone());
+                    self.tell(h, e, false);
+                }
                 Event::Stopped => {
                     self.reset(h);
                     return;
@@ -389,7 +428,7 @@ impl Studio {
         self.buffered = 0;
         self.elapsed = 0;
         KillTimer(h, POLL);
-        self.icon(h, "");
+        self.icon(h);
         if self.exit {
             PostQuitMessage(0);
         }
@@ -466,11 +505,15 @@ impl Studio {
             if let Some(job) = &self.running {
                 let _ = job.tx.send(Action::Set(self.rec, self.replay));
                 self.stopping = !self.rec && !self.replay;
+                // Until the first frame there is nothing to announce or to end.
+                if self.ready {
+                    self.switched(id);
+                }
                 self.tell(h, self.state(), false);
             } else {
                 self.running = Some(record::start(self.cfg.clone(), self.rec, self.replay));
                 SetTimer(h, POLL, 300, None);
-                self.icon(h, "");
+                self.icon(h);
             }
             return;
         }

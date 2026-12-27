@@ -87,7 +87,7 @@ fn editor_roundtrip() {
             let p = Path::new("target/qa/roundtrip.png");
             assert!(d.composed.save(p));
             let image = Image::open(p).unwrap();
-            assert_eq!((image.1, image.2), (640, 480));
+            assert_eq!((image.w, image.h), (640, 480));
             d.insert_image_centered(Rc::new(image));
             assert!(d.selected.is_some());
             let idx = d.selected.unwrap();
@@ -276,6 +276,56 @@ fn render_ui() {
             ui::paint(&mut a, editor.dc);
             assert!(editor.save(Path::new("target/qa/discard.png")));
             a.dialog = None;
+            // Font chooser: search, live change of the selected text, one undo step.
+            {
+                let d = a.doc.as_mut().unwrap();
+                d.set(Tool::Text);
+                let mut note = d.mark((60, 60));
+                note.caption = "Boa jogada!".into();
+                d.layers.push(Rc::new(note));
+                d.selected = Some(d.layers.len() - 1);
+                d.render();
+                ui::paint(&mut a, editor.dc);
+                a.open_picker();
+                ui::paint(&mut a, editor.dc);
+                assert!(editor.save(Path::new("target/qa/fonts.png")));
+                for c in "arial".chars() {
+                    a.picker_type(c as usize);
+                }
+                assert!(!a.picker.as_ref().unwrap().view.is_empty());
+                a.picker_key(40);
+                a.action(FONT_STYLE + 1);
+                a.action(FONT_MORE);
+                ui::paint(&mut a, editor.dc);
+                assert!(editor.save(Path::new("target/qa/fonts-search.png")));
+                let d = a.doc.as_ref().unwrap();
+                let f = d.layers.last().unwrap().font;
+                assert!(from_buf(&f.lfFaceName).starts_with("Arial"));
+                assert_eq!((f.lfItalic, f.lfHeight), (1, -32));
+                for c in "zzzz".chars() {
+                    a.picker_type(c as usize);
+                }
+                a.picker_key(40);
+                ui::paint(&mut a, editor.dc);
+                assert!(editor.save(Path::new("target/qa/fonts-none.png")));
+                a.picker_key(27);
+                assert!(a.picker.is_none());
+                let d = a.doc.as_mut().unwrap();
+                d.history(false);
+                let f = d.layers.last().unwrap().font;
+                assert_eq!(from_buf(&f.lfFaceName), "Segoe UI");
+                d.history(false);
+                a.size = (890, 390);
+                let low = Surface::new(890, 390).unwrap();
+                a.open_picker();
+                ui::paint(&mut a, low.dc);
+                assert!(low.save(Path::new("target/qa/fonts-low.png")));
+                for (id, r) in &a.hits {
+                    assert!(r.1 >= 0 && r.1 + r.3 <= 390, "{id} outside the window");
+                }
+                a.close_picker();
+                a.size = (1050, 630);
+            }
             // Preview inserted rotated image with dotted border + handles
             if let Some(im) = Image::open(Path::new("target/qa/roundtrip.png")) {
                 if let Some(doc) = a.doc.as_mut() {
@@ -553,13 +603,28 @@ fn studio_hotkeys() {
                     app.event(WM_HOTKEY, ids[2], 0);
                     step += 1;
                 }
-                3 if app.studio.note.contains("Clip-") => {
+                // Not the note: the video may finish just after and replace it.
+                3 if app.studio.news.iter().any(|n| n.topic == Topic::Clip) => {
                     app.event(WM_HOTKEY, ids[1], 0);
                     step += 1;
                 }
                 4 if app.studio.running.is_none() => break,
                 _ => {}
             }
+        }
+        // Everything that matters was announced once, in this order.
+        let told: Vec<_> = app.studio.news.iter().map(|n| (n.topic, n.title.as_str())).collect();
+        println!("Announced: {told:?}");
+        let s = |i| app.studio.s(i);
+        for wanted in [
+            (Topic::Replay, s(33)),
+            (Topic::Rec, s(30)),
+            (Topic::Rec, s(31)),
+            (Topic::Rec, s(32)),
+            (Topic::Clip, s(36)),
+            (Topic::Replay, s(27)),
+        ] {
+            assert_eq!(told.iter().filter(|t| **t == wanted).count(), 1, "{wanted:?}");
         }
         let files: Vec<_> = fs::read_dir(videos)
             .unwrap()
@@ -671,6 +736,244 @@ fn paint_cost() {
             fill(image.dc, R(0, 0, 1920, 1080), 0x284453);
             a.doc = Doc::new(image);
             time(&mut a, "editor");
+            // Dragging a large photo over the capture.
+            {
+                let mut photo = Surface::new(4000, 3000).unwrap();
+                for (i, p) in photo.pixels().iter_mut().enumerate() {
+                    *p = 0xff00_0000 | (i as u32).wrapping_mul(2_654_435);
+                }
+                fs::create_dir_all("target/qa").unwrap();
+                let file = Path::new("target/qa/photo.png");
+                assert!(photo.save(file));
+                let t = std::time::Instant::now();
+                let im = Rc::new(Image::open(file).unwrap());
+                println!("photo open: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
+                let t = std::time::Instant::now();
+                let doc = a.doc.as_mut().unwrap();
+                doc.insert_image_centered(im);
+                println!("photo insert: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
+                doc.start((960, 540));
+                let out = Surface::new(1160, 790).unwrap();
+                let t = std::time::Instant::now();
+                ui::paint(&mut a, out.dc);
+                println!("photo grab: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
+                let mut worst = 0f64;
+                let all = std::time::Instant::now();
+                for i in 0..30 {
+                    let t = std::time::Instant::now();
+                    a.doc.as_mut().unwrap().motion((960 + i * 7, 540 + i * 3));
+                    ui::paint(&mut a, out.dc);
+                    GdiFlush();
+                    worst = worst.max(t.elapsed().as_secs_f64() * 1000.);
+                }
+                println!("image drag: {:.2} ms, worst {worst:.2} ms", all.elapsed().as_secs_f64() * 1000. / 30.);
+                let t = std::time::Instant::now();
+                a.doc.as_mut().unwrap().finish();
+                ui::paint(&mut a, out.dc);
+                println!("image drop: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
+                let d = a.doc.as_mut().unwrap();
+                d.set(Tool::Text);
+                let mut note = d.mark((400, 400));
+                note.caption = "Texto".into();
+                d.layers.push(Rc::new(note));
+                d.render();
+                d.start((410, 410));
+                let mut x = 410;
+                ms("text drag", &mut || {
+                    x += 5;
+                    a.doc.as_mut().unwrap().motion((x, 420));
+                    ui::paint(&mut a, out.dc);
+                });
+                a.doc.as_mut().unwrap().finish();
+                a.open_picker();
+                let t = std::time::Instant::now();
+                ui::paint(&mut a, out.dc);
+                println!("  fonts, first frame: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
+                ms("fonts wheel", &mut || {
+                    a.picker_wheel(false);
+                    ui::paint(&mut a, out.dc);
+                });
+            }
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+
+/// The font list opened from the text window: its field must give way and return.
+#[test]
+fn fonts_over_text_field() {
+    unsafe {
+        let token = graphics();
+        {
+            let hwnd = CreateWindowExW(
+                0, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, 1050, 790,
+                null_mut(), null_mut(), GetModuleHandleW(null()), null(),
+            );
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            (a.studio.lang, a.cfg.lang) = (1, 1);
+            a.hwnd = hwnd;
+            a.mode = Mode::Editor;
+            let image = Surface::new(1280, 720).unwrap();
+            fill(image.dc, R(0, 0, 1280, 720), 0x284453);
+            a.doc = Doc::new(image);
+            a.doc.as_mut().unwrap().set(Tool::Text);
+            a.begin_text((100, 100));
+            SetWindowTextW(a.input, wide("Boa jogada!").as_ptr());
+            let out = Surface::new(a.size.0, a.size.1).unwrap();
+            ui::paint(&mut a, out.dc);
+            let shown = |a: &App| GetWindowLongPtrW(a.input, GWL_STYLE) as u32 & WS_VISIBLE != 0;
+            assert!(shown(&a));
+            a.action(35);
+            assert!(!shown(&a) && a.picker.is_some());
+            for c in "georgia".chars() {
+                a.event(WM_CHAR, c as usize, 0);
+            }
+            a.event(WM_KEYDOWN, 40, 0);
+            ui::paint(&mut a, out.dc);
+            fs::create_dir_all("target/qa").unwrap();
+            assert!(out.save(Path::new("target/qa/fonts-text.png")));
+            a.event(WM_KEYDOWN, 27, 0);
+            assert!(shown(&a) && a.picker.is_none() && !a.input.is_null());
+            a.end_text(true);
+            let d = a.doc.as_ref().unwrap();
+            assert_eq!(d.layers[0].caption, "Boa jogada!");
+            assert_eq!(from_buf(&d.layers[0].font.lfFaceName), "Georgia");
+            drop(a);
+            DestroyWindow(hwnd);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+
+/// Real message loop, window almost outside the screen: drags a large photo with
+/// far more mouse messages than the screen can show.
+#[test]
+#[ignore = "opens a window at the edge of the desktop"]
+fn drag_pace() {
+    unsafe {
+        let token = graphics();
+        let instance = GetModuleHandleW(null());
+        let class = wide("SuitePrint.Test.Drag");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..zeroed()
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            null(),
+            WS_POPUP,
+            GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) - 2,
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            1160,
+            790,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        let mut app = App::new(null_mut());
+        if app.hot != 0 {
+            UnregisterHotKey(null_mut(), app.hot);
+        }
+        app.hwnd = hwnd;
+        app.stage = ui::Stage::new(Motion::new(false));
+        app.mode = Mode::Editor;
+        let mut photo = Surface::new(4000, 3000).unwrap();
+        photo.pixels().fill(0xff30_60a0);
+        fs::create_dir_all("target/qa").unwrap();
+        let file = Path::new("target/qa/photo-flat.png");
+        assert!(photo.save(file));
+        let mut doc = Doc::new(Surface::new(1920, 1080).unwrap()).unwrap();
+        doc.insert_image_centered(Rc::new(Image::open(file).unwrap()));
+        let from = doc.layers[0].bounds;
+        app.doc = Some(doc);
+        app.measure();
+        APP.with(|a| *a.borrow_mut() = Some(app));
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd);
+        FRAMES.with(|f| f.borrow_mut().clear());
+        let window = hwnd as usize;
+        let script = std::thread::spawn(move || {
+            let hwnd = window as HWND;
+            let at = |x: isize| 380 << 16 | x;
+            PostMessageW(hwnd, WM_LBUTTONDOWN, 1, at(500));
+            for i in 0..500 {
+                PostMessageW(hwnd, WM_MOUSEMOVE, 1, at(500 + i / 5));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            PostMessageW(hwnd, WM_LBUTTONUP, 0, at(600));
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            PostMessageW(hwnd, WM_QUIT, 0, 0);
+        });
+        message_loop(hwnd);
+        script.join().unwrap();
+        let app = APP.with(|a| a.borrow_mut().take()).unwrap();
+        let doc = app.doc.as_ref().unwrap();
+        assert!(doc.layers[0].bounds.0 > from.0 + 100 && doc.drag.is_none());
+        assert!(!app.stage.motion.busy());
+        let frames = FRAMES.with(|f| f.borrow().clone());
+        let mut gaps: Vec<f64> =
+            frames.windows(2).map(|w| (w[1] - w[0]).as_secs_f64() * 1000.).collect();
+        gaps.sort_by(f64::total_cmp);
+        let n = gaps.len();
+        println!("{n} frames, median {:.1} ms, p95 {:.1} ms, max {:.1} ms", gaps[n / 2], gaps[n * 95 / 100], gaps[n - 1]);
+        assert!(gaps[n / 2] < 20.);
+        drop(app);
+        DestroyWindow(hwnd);
+        gp::GdiplusShutdown(token);
+    }
+}
+
+/// Opens the font chooser and runs through the list with nothing loaded yet:
+/// the window must keep its pace while the other thread loads.
+#[test]
+#[ignore = "benchmark"]
+fn font_pace() {
+    unsafe {
+        let token = graphics();
+        {
+            specimen::WAIT.store(false, std::sync::atomic::Ordering::Relaxed);
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            a.stage = ui::Stage::new(Motion::new(false));
+            (a.mode, a.size) = (Mode::Editor, (1160, 790));
+            let image = Surface::new(1920, 1080).unwrap();
+            a.doc = Doc::new(image);
+            a.doc.as_mut().unwrap().set(Tool::Text);
+            let out = Surface::new(1160, 790).unwrap();
+            ui::paint(&mut a, out.dc);
+            let t = std::time::Instant::now();
+            a.open_picker();
+            println!("open: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
+            let mut costs = vec![];
+            for i in 0..240 {
+                if i % 12 == 0 {
+                    a.picker_wheel(i % 48 == 0);
+                }
+                let t = std::time::Instant::now();
+                ui::paint(&mut a, out.dc);
+                GdiFlush();
+                costs.push(t.elapsed().as_secs_f64() * 1000.);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            costs.sort_by(f64::total_cmp);
+            println!("frames: median {:.2}, p95 {:.2}, max {:.2} ms", costs[120], costs[228], costs[239]);
+            let t = std::time::Instant::now();
+            let p = a.picker.as_ref().unwrap();
+            let id = FONT_ITEM + p.view[p.scroll as usize / 40 + 2];
+            a.action(id);
+            ui::paint(&mut a, out.dc);
+            println!("pick: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
         }
         gp::GdiplusShutdown(token);
     }
@@ -768,10 +1071,69 @@ fn transitions_settle() {
             let image = Surface::new(1920, 1080).unwrap();
             fill(image.dc, R(0, 0, 1920, 1080), 0x284453);
             a.doc = Doc::new(image);
+            // A picture under an arrow, so both sides of the stack are there.
+            run(&mut a, "photo", R(250, 60, 560, 440), &mut |a| {
+                let mut s = Surface::new(900, 600).unwrap();
+                for (i, p) in s.pixels().iter_mut().enumerate() {
+                    *p = 0xff00_0000 | (i as u32 % 900 / 4) << 16 | (i as u32 / 900 / 3) << 8 | 0x60;
+                }
+                assert!(s.save(Path::new("target/qa/gradient.png")));
+                let im = Image::open(Path::new("target/qa/gradient.png")).unwrap();
+                a.doc.as_mut().unwrap().insert_image_centered(Rc::new(im));
+                a.stage.motion.kick((Part::Pop, 0), 380.);
+            });
+            let d = a.doc.as_mut().unwrap();
+            d.set(Tool::Arrow);
+            d.start((700, 300));
+            d.motion((1200, 800));
+            d.finish();
+            d.set(Tool::Image);
+            run(&mut a, "photo-drag", R(250, 60, 560, 440), &mut |a| {
+                let d = a.doc.as_mut().unwrap();
+                d.start((960, 600));
+                d.motion((760, 480));
+            });
+            let before = a.doc.as_ref().unwrap().rev;
+            a.doc.as_mut().unwrap().motion((700, 450));
+            assert_eq!(a.doc.as_ref().unwrap().rev, before, "the drag redrew the document");
+            run(&mut a, "photo-drop", R(250, 60, 560, 440), &mut |a| a.doc.as_mut().unwrap().finish());
             run(&mut a, "tool", R(0, 0, 420, 130), &mut |a| {
                 a.doc.as_mut().unwrap().set(Tool::Text)
             });
             run(&mut a, "ink", R(0, 560, 420, 70), &mut |a| a.doc.as_mut().unwrap().ink = SWATCHES[3]);
+            let area = R(200, 60, 480, 560);
+            run(&mut a, "fonts", area, &mut |a| a.open_picker());
+            run(&mut a, "fonts-pick", area, &mut |a| {
+                let p = a.picker.as_ref().unwrap();
+                let at = p.position("Segoe UI").unwrap();
+                let id = FONT_ITEM + p.view[at - 2];
+                a.action(id);
+            });
+            run(&mut a, "fonts-wheel", area, &mut |a| a.picker_wheel(false));
+            run(&mut a, "fonts-close", area, &mut |a| a.close_picker());
+            let corner = R(690, 330, 360, 230);
+            let news = |topic, title: &str, detail: &str| News {
+                topic,
+                title: title.into(),
+                detail: detail.into(),
+            };
+            run(&mut a, "toast", corner, &mut |a| a.toast(news(Topic::Rec, "Gravação iniciada", "")));
+            run(&mut a, "toast-second", corner, &mut |a| {
+                a.toast(news(Topic::Clip, "Clipe salvo", "Clip-2026-12-27_10-00-00.mp4"))
+            });
+            // The same topic replaces its message; a third one sends the oldest away.
+            a.toast(news(Topic::Clip, "Clipe salvo", "outro.mp4"));
+            assert_eq!(a.toasts.len(), 2);
+            run(&mut a, "toast-third", corner, &mut |a| {
+                a.toast(news(Topic::Replay, "Replay ligado", "Duração do clipe: 30 s"))
+            });
+            assert_eq!(a.toasts.len(), 2);
+            assert!(a.toasts.iter().all(|t| t.news.topic != Topic::Rec));
+            run(&mut a, "toast-leave", corner, &mut |a| {
+                a.toasts.iter_mut().for_each(|t| t.until = std::time::Instant::now());
+                a.expire();
+            });
+            assert!(a.toasts.is_empty());
         }
         gp::GdiplusShutdown(token);
     }

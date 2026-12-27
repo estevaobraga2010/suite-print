@@ -165,25 +165,14 @@ pub unsafe fn color(hwnd: HWND, ink: u32) -> Option<u32> {
     cc.Flags = CC_RGBINIT | CC_FULLOPEN;
     (ChooseColorW(&mut cc) != 0).then(|| bgr(cc.rgbResult))
 }
-pub unsafe fn font(hwnd: HWND, current: LOGFONTW) -> Option<LOGFONTW> {
-    let mut f = current;
-    let mut cf: CHOOSEFONTW = zeroed();
-    cf.lStructSize = size_of::<CHOOSEFONTW>() as _;
-    cf.hwndOwner = hwnd;
-    cf.lpLogFont = &mut f;
-    cf.Flags =
-        CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_LIMITSIZE | CF_FORCEFONTEXIST | CF_EFFECTS;
-    cf.nSizeMin = 6;
-    cf.nSizeMax = 300;
-    (ChooseFontW(&mut cf) != 0).then_some(f)
+pub unsafe fn tray(hwnd: HWND, op: u32) {
+    set_tray(hwnd, op, "Suite Print", false, false)
 }
-pub unsafe fn tray(hwnd: HWND, op: u32, msg: &str) {
-    set_tray(hwnd, op, msg, "Suite Print", false, false)
+pub unsafe fn video_tray(hwnd: HWND, tip: &str, rec: bool, replay: bool) {
+    set_tray(hwnd, NIM_MODIFY, tip, rec, replay)
 }
-pub unsafe fn video_tray(hwnd: HWND, msg: &str, tip: &str, rec: bool, replay: bool) {
-    set_tray(hwnd, NIM_MODIFY, msg, tip, rec, replay)
-}
-unsafe fn set_tray(hwnd: HWND, op: u32, msg: &str, tip: &str, rec: bool, replay: bool) {
+/// Only the icon and its tip: messages belong to the window (see `toast.rs`).
+unsafe fn set_tray(hwnd: HWND, op: u32, tip: &str, rec: bool, replay: bool) {
     let mut icon: NOTIFYICONDATAW = zeroed();
     icon.cbSize = size_of::<NOTIFYICONDATAW>() as _;
     icon.hWnd = hwnd;
@@ -225,13 +214,6 @@ unsafe fn set_tray(hwnd: HWND, op: u32, msg: &str, tip: &str, rec: bool, replay:
             }
             DeleteObject(info.hbmMask);
         }
-    }
-    if !msg.is_empty() {
-        icon.uFlags |= NIF_INFO;
-        let text = wide(msg);
-        let n = text.len().min(255);
-        icon.szInfo[..n].copy_from_slice(&text[..n]);
-        icon.szInfoTitle[..12].copy_from_slice(&wide("Suite Print"));
     }
     Shell_NotifyIconW(op, &icon);
     if !active.is_null() {

@@ -1,5 +1,13 @@
 use super::*;
 use motion::{lerp, mix, Curve};
+use sprite::Spot;
+
+#[path = "picker.rs"]
+mod picker;
+#[path = "toast.rs"]
+mod toast;
+pub use picker::Picker;
+pub use toast::*;
 
 // Logical window size of the home screen and height of the editor bars.
 pub const W: i32 = 1140;
@@ -64,6 +72,9 @@ const TEXT: &[[&str; 5]] = &[
         "ドラッグで移動、角でサイズ変更、上で回転、Delete で削除。",
     ],
     ["More colors", "Mais cores", "Другие цвета", "更多颜色", "その他の色"],
+    ["Search fonts", "Buscar fonte", "Поиск шрифта", "搜索字体", "フォントを検索"],
+    ["No font found", "Nenhuma fonte encontrada", "Шрифт не найден", "未找到字体", "見つかりません"],
+    ["Text size", "Tamanho do texto", "Размер текста", "文字大小", "文字サイズ"],
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -94,6 +105,8 @@ enum Icon {
     Minus,
     Plus,
     Check,
+    Search,
+    Alert,
 }
 
 // Floating layers: they fade and scale in, and leave a fading picture behind.
@@ -114,6 +127,14 @@ pub struct Stage {
     layers: [Layer; 3],
     /// Scaled picture of the editor, reused until the document or view changes.
     canvas: Option<((usize, R, R), Surface)>,
+    float: Option<Float>,
+}
+/// The editor without the picture being moved: what is below it and, if there
+/// is anything above, that drawn over black and over white.
+struct Float {
+    key: (usize, usize, R, R),
+    below: Surface,
+    above: Option<(Surface, Surface)>,
 }
 impl Stage {
     pub fn new(motion: Motion) -> Self {
@@ -121,11 +142,13 @@ impl Stage {
             motion,
             layers: Default::default(),
             canvas: None,
+            float: None,
         }
     }
     pub fn clear(&mut self) {
         self.layers = Default::default();
         self.canvas = None;
+        self.float = None;
     }
 }
 /// A control being drawn: its area, what was under it, press depth and shake.
@@ -143,6 +166,7 @@ pub struct Ui {
     lifted: Vec<Lift>,
     held: usize,
     menu: usize,
+    hwnd: HWND,
     /// Fill of the last button, for content that fades over it.
     face: u32,
 }
@@ -376,6 +400,8 @@ impl Ui {
                 Line(&[(12., 5.), (12., 19.)]),
             ]),
 
+            Icon::Search => draw(&[Ring(10.5, 10.5, 6.5), Line(&[(15.5, 15.5), (20.5, 20.5)])]),
+            Icon::Alert => draw(&[Line(&[(12., 5.), (12., 13.5)]), Dot(12., 18.8, 1.5)]),
             Icon::Check => draw(&[Line(&[(4., 12.5), (9.5, 18.), (20., 6.5)])]),
         }
     }
@@ -466,8 +492,10 @@ impl Ui {
         self.panel(self.r(x, y, w, CTL), RADIUS, CONTROL);
         for (id, bx, bw) in [(ids[0], x, 36), (ids[1], x + 36, w - 72), (ids[2], x + w - 36, 36)] {
             let r = self.r(bx, y, bw, CTL);
-            self.hits.push((id, r));
-            let hover = r.inside(self.mouse);
+            let hover = id != FONT_PX && r.inside(self.mouse);
+            if id != FONT_PX {
+                self.hits.push((id, r));
+            }
             self.lift(id, r);
             let alpha = if hover { 0xff00_0000 } else { 0 };
             let fill = self.tint(Part::Fill, id, alpha | CONTROL_HOVER);
@@ -1034,7 +1062,10 @@ impl Ui {
         let v = d.view(area);
         let band = R(0, area.1 - 6, self.w, area.3 + 12);
         let key = (d.rev, v, band);
-        if self.stage.canvas.as_ref().is_none_or(|c| c.0 != key) {
+        let float = self.float(d, v, band);
+        if float.is_some() {
+            // Drawn after the clip is set.
+        } else if self.stage.canvas.as_ref().is_none_or(|c| c.0 != key) {
             // Scaling a whole screenshot is slow, so do it only when it changes.
             let old = self.stage.canvas.take().map(|c| c.1);
             let old = old.filter(|s| (s.w, s.h) == (band.2, band.3));
@@ -1046,12 +1077,17 @@ impl Ui {
         }
         let saved = SaveDC(dc);
         IntersectClipRect(dc, 0, band.1, self.w, band.1 + band.3);
-        match &self.stage.canvas {
-            Some((_, s)) => s.draw(dc, band),
-            None => d.composed.draw(dc, v),
-        }
-        if let Some(m) = d.selected.and_then(|i| d.layers.get(i)) {
-            self.handles(d, m, v);
+        if let Some((mark, lift, alpha)) = &float {
+            self.moving(d, mark, v, band, *lift, *alpha);
+            self.handles(d, mark, v, *lift, *alpha);
+        } else {
+            match &self.stage.canvas {
+                Some((_, s)) => s.draw(dc, band),
+                None => d.composed.draw(dc, v),
+            }
+            if let Some(m) = d.selected.and_then(|i| d.layers.get(i)) {
+                self.handles(d, m, v, 0., 1.);
+            }
         }
         RestoreDC(dc, saved);
 
@@ -1120,8 +1156,12 @@ impl Ui {
             self.stepper([32, 33, 34], x, y, 156, &px, true, FG);
             tips.push((33, s(17).into()));
         } else if d.tool == Tool::Text {
-            let fw = self.width(s(40), BODY, false) + 28;
-            self.btn(35, x, y, fw, CTL, s(40), Look::Normal);
+            self.font_select(x, y, 196, CTL, &from_buf(&d.font.lfFaceName));
+            tips.push((35, s(40).into()));
+            x += 204;
+            let px = format!("{} px", d.font.lfHeight.abs());
+            self.stepper([TEXT_LESS, TEXT_SIZE, TEXT_MORE], x, y, 156, &px, true, FG);
+            tips.push((TEXT_SIZE, l(14).into()));
         }
         let zoom = (v.2 as f64 * 100. / d.base.w as f64).round();
         self.stepper([36, 37, 38], w - 14 - 132, y, 132, &format!("{zoom}%"), false, FG);
@@ -1138,19 +1178,30 @@ impl Ui {
 
         if !a.input.is_null() {
             self.hits.clear();
-            self.mouse = a.mouse;
+            self.mouse = if a.picker.is_none() { a.mouse } else { (-1, -1) };
             self.stage.motion.tooltip(None);
             let (x, y) = (w / 2 - 241, h / 2 - 132);
             round_argb(dc, self.r(x, y, 482, 264), self.u(18), 0xff00_0000 | PANEL, EDGE);
             let title = s(if d.selected.is_some() { 37 } else { 36 });
             self.text(x + 19, y + 10, 440, 32, title, 18, true, FG);
             round_argb(dc, self.r(x + 12, y + 47, 458, 146), self.u(RADIUS), 0xff00_0000 | WELL, EDGE);
-            let fw = self.width(s(40), BODY, false) + 24;
-            self.btn(35, x + 12, y + 208, fw, 40, s(40), Look::Quiet);
+            if let Some(text) = a.picker.as_ref().and_then(|p| p.text.as_ref()) {
+                // The field is hidden under the font list: show the text here.
+                let mut f = d.font;
+                f.lfHeight = -self.u(20);
+                let f = CreateFontIndirectW(&f);
+                let r = self.r(x + 20, y + 54, 442, 132);
+                let saved = SaveDC(dc);
+                IntersectClipRect(dc, r.0, r.1, r.0 + r.2, r.1 + r.3);
+                sample(dc, r, text, f, FG, DT_WORDBREAK);
+                RestoreDC(dc, saved);
+                DeleteObject(f);
+            }
+            self.font_select(x + 12, y + 208, 198, 40, &from_buf(&d.font.lfFaceName));
             self.btn(39, x + 220, y + 208, 118, 40, s(39), Look::Normal);
             self.btn(40, x + 348, y + 208, 122, 40, s(38), Look::Primary);
         } else {
-            let free = a.popup.is_none() && a.dialog.is_none() && d.drag.is_none();
+            let free = a.popup.is_none() && a.picker.is_none() && a.dialog.is_none() && d.drag.is_none();
             self.tooltip(if free { &tips } else { &[] });
         }
     }
@@ -1177,10 +1228,83 @@ impl Ui {
             compose(self.dc, tip, &card, &under, self.pose(v, origin), self.u(8));
         }
     }
-    /// Selection frame of an inserted image or text.
-    unsafe fn handles(&self, d: &Doc, m: &Mark, v: R) {
+    /// While a picture arrives, is held or settles: how to draw it in this
+    /// frame, how far it is lifted and how visible.
+    unsafe fn float(&mut self, d: &Doc, v: R, band: R) -> Option<(Mark, f32, f32)> {
+        let held = d.drag.is_some() && d.tool == Tool::Image;
+        let ms = if held { 140. } else { 200. };
+        let motion = &mut self.stage.motion;
+        let lift = motion.to((Part::Lift, 0), held as u8 as f32, ms, Curve::Out);
+        let pop = motion.pulse((Part::Pop, 0));
+        let (Some(token), Some(i)) = (d.float, d.selected) else {
+            self.stage.float = None;
+            return None;
+        };
+        if !held && lift <= 0. && pop.is_none() {
+            return None;
+        }
+        let key = (token, i, v, band);
+        if self.stage.float.as_ref().is_none_or(|f| f.key != key) {
+            let (below, above) = d.split(i)?;
+            let scaled = |s: Surface| {
+                let out = Surface::new(band.2, band.3)?;
+                s.draw(out.dc, R(v.0, v.1 - band.1, v.2, v.3));
+                Some(out)
+            };
+            let above = match above {
+                Some((black, white)) => {
+                    let white = scaled(white)?;
+                    Some((scaled(black)?, white))
+                }
+                None => None,
+            };
+            self.stage.float = Some(Float { key, below: scaled(below)?, above });
+        }
+        let mut mark = (*d.layers[i]).clone();
+        let mut alpha = 1.;
+        if let Some(t) = pop.filter(|_| !held) {
+            alpha = Curve::Out.at(t * 1.6);
+            if !self.stage.motion.reduced {
+                let k = lerp(0.82, 1., Curve::Back.at(t));
+                let b = mark.bounds;
+                let (w, h) = ((b.2 as f32 * k) as i32, (b.3 as f32 * k) as i32);
+                mark.bounds = R(b.0 + (b.2 - w) / 2, b.1 + (b.3 - h) / 2, w, h);
+            }
+        }
+        Some((mark, lift, alpha))
+    }
+    /// The canvas with the picture of `m` drawn on its own.
+    unsafe fn moving(&mut self, d: &Doc, m: &Mark, v: R, band: R, lift: f32, alpha: f32) {
+        let (Some(f), Some(image)) = (&self.stage.float, &m.image) else { return };
+        f.below.draw(self.dc, band);
+        let k = v.2 as f32 / d.base.w as f32;
+        let (cx, cy) = m.center();
+        let at = Spot {
+            cx: v.0 as f32 + cx * k,
+            cy: v.1 as f32 + cy * v.3 as f32 / d.base.h as f32,
+            w: m.bounds.2 as f32 * k,
+            h: m.bounds.3 as f32 * k,
+            angle: m.angle,
+        };
+        // Only what will be saved is visible: nothing outside the capture.
+        let (top, bottom) = (v.1.max(band.1), (v.1 + v.3).min(band.1 + band.3));
+        let clip = R(v.0, top, v.2, (bottom - top).max(0));
+        if image.solid && lift > 0. {
+            sprite::shadow(&mut self.buf, clip, at, 34. * self.scale as f32, 0.55 * lift);
+        }
+        sprite::stamp(&mut self.buf, clip, image, at, alpha);
+        if let Some(pair) = &f.above {
+            sprite::cover(&mut self.buf, clip, pair, band.1);
+        }
+    }
+    /// Selection frame of an inserted image or text. Turns blue while held.
+    unsafe fn handles(&self, d: &Doc, m: &Mark, v: R, lift: f32, alpha: f32) {
         let dc = self.dc;
         let (white, dark) = (0xffff_ffff, 0xff00_0000 | INK);
+        // Zero alpha would mean opaque.
+        let fade = ((alpha * 255.) as u32).max(1) << 24;
+        let line = mix(0xff_ffff, ACCENT_HOVER, lift) & 0xff_ffff | fade;
+        let edge = fade | INK;
         let sx = v.2 as f32 / d.base.w as f32;
         let sy = v.3 as f32 / d.base.h as f32;
         if m.tool == Tool::Image {
@@ -1188,15 +1312,16 @@ impl Ui {
             let at = |p: (f32, f32)| (v.0 as f32 + p.0 * sx, v.1 as f32 + p.1 * sy);
             let (cx, cy) = at(m.center());
             let (bw, bh) = (b.2 as f32 * sx, b.3 as f32 * sy);
-            frame(dc, cx, cy, bw, bh, m.angle, INK, 3.0);
-            frame(dc, cx, cy, bw, bh, m.angle, 0xffffff, 1.4);
+            frame(dc, cx, cy, bw, bh, m.angle, edge, 3.0);
+            frame(dc, cx, cy, bw, bh, m.angle, line, 1.4 + lift);
             let (hw, hh) = (b.2 as f32 / 2.0, b.3 as f32 / 2.0);
             let reach = (b.2.max(b.3) as f32 * 0.08).clamp(24.0, 48.0);
             let top = at(m.world_pt(0.0, -hh));
             let knob = at(m.world_pt(0.0, -hh - reach));
-            line_f(dc, top.0, top.1, knob.0, knob.1, INK, 3.0);
-            line_f(dc, top.0, top.1, knob.0, knob.1, 0xffffff, 1.4);
+            line_f(dc, top.0, top.1, knob.0, knob.1, edge, 3.0);
+            line_f(dc, top.0, top.1, knob.0, knob.1, line, 1.4 + lift);
             let (kx, ky) = (knob.0.round() as i32, knob.1.round() as i32);
+            let (white, dark) = (white & 0xff_ffff | fade, edge);
             round_argb(dc, R(kx - 7, ky - 7, 15, 15), 7, white, dark);
             for (lx, ly) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
                 let p = at(m.world_pt(lx, ly));
@@ -1377,7 +1502,7 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
     // A layer that closed since the last frame leaves its picture, still in
     // the back buffer, to fade out.
     let sheet = a.mode == Mode::Settings && a.studio.hot.draft.is_some();
-    let open = [a.popup.is_some(), a.dialog.is_some(), sheet];
+    let open = [a.popup.is_some() || a.picker.is_some(), a.dialog.is_some(), sheet];
     for (k, l) in stage.layers.iter_mut().enumerate() {
         if open[k] {
             continue;
@@ -1392,7 +1517,8 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
         }
     }
     // Nothing behind an open layer reacts to the mouse.
-    let covered = open.contains(&true) || !a.input.is_null();
+    let toast = (TOAST..TOAST + TOAST_IDS).contains(&a.hit(a.mouse));
+    let covered = open.contains(&true) || toast || !a.input.is_null();
     let mut ui = Ui {
         dc: buf.dc,
         buf,
@@ -1404,8 +1530,9 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
         stage,
         lifted: vec![],
         held,
-        menu: a.popup.as_ref().map_or(0, |p| p.target),
+        menu: a.popup.as_ref().map_or(if a.picker.is_some() { 35 } else { 0 }, |p| p.target),
         face: 0,
+        hwnd: a.hwnd,
     };
     match a.mode {
         Mode::Settings => ui.settings(a),
@@ -1421,14 +1548,17 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
         if !sheet {
             ui.ghost(SHEET);
         }
-        match &a.popup {
-            Some(p) => ui.popup(p),
-            None => ui.ghost(MENU),
+        match (&a.popup, &a.picker, &a.doc) {
+            (Some(p), ..) => ui.popup(p),
+            (_, Some(p), Some(d)) => ui.picker(p, &d.font, a.cfg.lang),
+            _ => ui.ghost(MENU),
         }
         match &a.dialog {
             Some(dlg) => ui.dialog(dlg),
             None => ui.ghost(DIALOG),
         }
+        let gone = ui.toasts(&a.toasts, a.mode == Mode::Editor);
+        a.toasts.retain(|t| !gone.contains(&t.id));
     }
     a.hits = ui.hits;
     a.stage = ui.stage;

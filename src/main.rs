@@ -20,9 +20,12 @@ mod capture;
 mod editor;
 mod motion;
 mod record;
+mod specimen;
+mod sprite;
 mod strings;
 mod surface;
 use editor::*;
+use sprite::Image;
 use motion::{Motion, Part};
 use surface::*;
 fn wide(s: &str) -> Vec<u16> {
@@ -33,6 +36,7 @@ use platform::*;
 mod studio;
 mod ui;
 use studio::*;
+use ui::{News, Picker, Toast, Topic, TOAST_TIMER};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 
 #[derive(PartialEq, Eq, Copy, Clone)]
@@ -48,7 +52,25 @@ const HELP_BASE: usize = 800;
 const HELP_LAST: usize = 809;
 const DIALOG_OK: usize = 900;
 const DIALOG_CANCEL: usize = 901;
+/// Messages in the corner; a click sends them away.
+const TOAST: usize = 960;
+const TOAST_IDS: usize = 40;
 const MENU_ITEM: usize = 1000;
+const FONT_ITEM: usize = 5000;
+// Text size in the editor bar.
+const TEXT_LESS: usize = 80;
+const TEXT_SIZE: usize = 81;
+const TEXT_MORE: usize = 82;
+// Font chooser.
+const FONT_LESS: usize = 83;
+const FONT_MORE: usize = 84;
+const FONT_CARD: usize = 85;
+const FONT_BAR: usize = 86;
+const FONT_PX: usize = 87; // a readout, not a control
+const FONT_STYLE: usize = 90;
+const FONT_SIZES: [i32; 20] = [
+    8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 120, 160, 200, 300,
+];
 fn help_info(idx: usize) -> (&'static str, &'static str) {
     match idx {
         0 => (
@@ -143,6 +165,10 @@ struct App {
     taskbar: u32,
     popup: Option<Popup>,
     dialog: Option<Dialog>,
+    picker: Option<Picker>,
+    fonts: Rc<Vec<String>>,
+    toasts: Vec<Toast>,
+    toast_id: usize,
     /// Control held down by the left button, and the last one pressed.
     pressed: usize,
     tapped: Option<(usize, std::time::Instant)>,
@@ -150,7 +176,7 @@ struct App {
 }
 /// Controls that open a menu react on press; everything else on release.
 fn opens_menu(id: usize) -> bool {
-    matches!(id, SIZE | RATE | GAME | LENGTH | KEY_MENU | 8 | 10 | 31 | 33)
+    matches!(id, SIZE | RATE | GAME | LENGTH | KEY_MENU | TEXT_SIZE | 8 | 10 | 31 | 33 | 35)
 }
 /// Windows setting "animate controls and elements inside windows".
 unsafe fn reduced_motion() -> bool {
@@ -191,6 +217,10 @@ impl App {
             taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             popup: None,
             dialog: None,
+            picker: None,
+            fonts: Rc::default(),
+            toasts: vec![],
+            toast_id: 0,
             pressed: 0,
             tapped: None,
             stage: ui::Stage::new(Motion::new(hwnd.is_null())),
@@ -438,10 +468,12 @@ impl App {
                 }
             );
             self.error = true;
-            tray(self.hwnd, NIM_MODIFY, &self.status);
             if self.restore && IsWindowVisible(self.hwnd) == 0 {
                 self.settings()
             }
+            let title = self.cfg.s(14).trim_end_matches([':', '：', ' ']).to_string();
+            let detail = self.status[self.cfg.s(14).len()..].to_string();
+            self.toast(News { topic: Topic::Fail, title, detail });
             return;
         };
         if self.single && shortcut && self.cfg.quick {
@@ -450,7 +482,12 @@ impl App {
                 fs::create_dir_all(&self.cfg.shots).is_ok() && !path.exists() && shot.save(&path);
             self.status = format!("{}{}", self.cfg.s(if ok { 44 } else { 45 }), path.display());
             self.error = !ok;
-            tray(self.hwnd, NIM_MODIFY, &self.status);
+            self.toast(News {
+                topic: if ok { Topic::Shot } else { Topic::Fail },
+                title: self.studio.s(if ok { 34 } else { 35 }).into(),
+                detail: path.file_name().unwrap_or_default().to_string_lossy().into(),
+            });
+            self.redraw();
             return;
         }
         self.stage.clear();
@@ -565,6 +602,7 @@ impl App {
                     d.width = chosen as i32;
                 }
             }
+            TEXT_SIZE => self.resize_font(chosen as i32),
             _ => {}
         }
         self.redraw();
@@ -575,6 +613,7 @@ impl App {
             ReleaseCapture();
         }
         self.close_popup();
+        self.close_picker();
         self.dialog = None;
         self.shot = None;
         self.back = None;
@@ -599,6 +638,7 @@ impl App {
     }
     unsafe fn warn(&mut self, msg: &str) {
         self.close_popup();
+        self.close_picker();
         self.dialog = Some(Dialog {
             title: "Suite Print".into(),
             body: msg.into(),
@@ -611,6 +651,10 @@ impl App {
     unsafe fn close(&mut self) {
         if self.popup.is_some() {
             self.close_popup();
+            return;
+        }
+        if self.picker.is_some() {
+            self.close_picker();
             return;
         }
         if self.dialog.is_some() {
@@ -664,8 +708,7 @@ impl App {
             GetModuleHandleW(null()),
             null(),
         );
-        self.input_font = ui_font(self.unit(18), false, &format!("{value}{}", self.cfg.s(4)));
-        SendMessageW(self.input, WM_SETFONT, self.input_font as usize, 1);
+        self.dress_input();
         self.measure();
         SetFocus(self.input);
     }
@@ -743,6 +786,13 @@ impl App {
         if id == DIALOG_CANCEL {
             self.dialog = None;
             self.redraw();
+            return;
+        }
+        if (TOAST..TOAST + TOAST_IDS).contains(&id) {
+            self.dismiss(id);
+            return;
+        }
+        if self.picker.is_some() && self.picker_action(id) {
             return;
         }
         if id >= MENU_ITEM {
@@ -841,13 +891,7 @@ impl App {
         if !self.input.is_null() {
             match id {
                 39 | 40 => self.end_text(id == 40),
-                35 => {
-                    let d = self.doc.as_mut().unwrap();
-                    if let Some(f) = font(hwnd, d.font) {
-                        d.font = f
-                    }
-                    SetFocus(self.input);
-                }
+                35 => self.open_picker(),
                 _ => {}
             }
             return;
@@ -860,12 +904,14 @@ impl App {
                 if let Some(p) = file(hwnd, &self.cfg, false) {
                     if let Some(im) = Image::open(&p) {
                         d.insert_image_centered(Rc::new(im));
+                        self.stage.motion.kick((Part::Pop, 0), 380.);
                     } else {
                         self.notice = format!("{}{}", self.cfg.s(35), p.display());
                     }
                 }
             }
             26 => {
+                d.finish();
                 let ok = d.composed.copy(hwnd);
                 self.notice = self.cfg.s(if ok { 54 } else { 63 }).into();
                 if ok {
@@ -875,6 +921,7 @@ impl App {
                 }
             }
             27 => {
+                d.finish();
                 if let Some(p) = file(hwnd, &self.cfg, true) {
                     let ok = d.composed.save(&p);
                     if ok {
@@ -923,14 +970,16 @@ impl App {
             }
             34 => d.width = (d.width + 1).min(100),
             35 => {
-                if let Some(f) = font(hwnd, d.font) {
-                    d.font = f;
-                    if let Some(i) = d.selected {
-                        d.checkpoint();
-                        Rc::make_mut(&mut d.layers[i]).font = f;
-                        d.render();
-                    }
-                }
+                self.open_picker();
+                return;
+            }
+            TEXT_LESS | TEXT_MORE => self.step_font(id == TEXT_MORE),
+            TEXT_SIZE => {
+                let items: Vec<_> =
+                    FONT_SIZES.into_iter().map(|n| (n as usize, format!("{n} px"))).collect();
+                let active = d.font.lfHeight.unsigned_abs() as usize;
+                self.open_popup(TEXT_SIZE, items, active);
+                return;
             }
             36 => d.zoom = (d.zoom / 1.25).max(0.25),
             37 => {
@@ -981,6 +1030,9 @@ impl App {
         // Buttons run on release, so the press is visible and can be cancelled
         // by dragging away.
         if self.pressed != 0 {
+            if self.pressed == FONT_BAR && msg == WM_MOUSEMOVE {
+                self.picker_drag(p.1);
+            }
             if msg == WM_LBUTTONUP {
                 let id = std::mem::take(&mut self.pressed);
                 ReleaseCapture();
@@ -995,6 +1047,13 @@ impl App {
             if self.popup.is_some() && hit < MENU_ITEM {
                 self.close_popup();
                 return;
+            }
+            if self.picker.is_some() && hit == 0 {
+                self.close_picker();
+                return;
+            }
+            if hit == FONT_BAR {
+                self.picker_drag(p.1);
             }
             if hit != 0 {
                 self.tapped = Some((hit, std::time::Instant::now()));
@@ -1011,7 +1070,7 @@ impl App {
                 return;
             }
         }
-        if self.mode != Mode::Editor || !self.input.is_null() || self.dialog.is_some() || self.popup.is_some() {
+        if self.mode != Mode::Editor || !self.input.is_null() || self.dialog.is_some() || self.popup.is_some() || self.picker.is_some() {
             return;
         }
         let d = self.doc.as_mut().unwrap();
@@ -1040,14 +1099,14 @@ impl App {
                 if let Some((a, old)) = self.pan {
                     d.pan = (old.0 + p.0 - a.0, old.1 + p.1 - a.1);
                 } else if d.drag.is_some() {
-                    d.motion(pixel)
+                    d.motion(if d.tool == Tool::Image { d.free(p, v) } else { pixel })
                 } else {
                     return;
                 }
             }
             WM_LBUTTONUP => {
                 if d.drag.is_some() {
-                    d.motion(pixel);
+                    d.motion(if d.tool == Tool::Image { d.free(p, v) } else { pixel });
                     d.finish();
                     ReleaseCapture();
                 }
@@ -1056,12 +1115,32 @@ impl App {
         }
         self.redraw();
     }
+    /// Shows what the mouse would do to a picture under it.
+    fn canvas_cursor(&self) -> windows_sys::core::PCWSTR {
+        let Some(d) = self.doc.as_ref().filter(|d| d.tool == Tool::Image) else {
+            return IDC_CROSS;
+        };
+        let v = d.view(self.area());
+        let kind = match &d.drag {
+            Some((_, _, kind)) => Some(*kind),
+            None => d.grip(d.free(self.mouse, v)).map(|g| g.1),
+        };
+        match kind {
+            Some(DragKind::Move) => IDC_SIZEALL,
+            Some(_) => IDC_HAND,
+            None => IDC_ARROW,
+        }
+    }
     unsafe fn keyboard(&mut self, key: usize) {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         if self.popup.is_some() {
             if key == 27 {
                 self.close_popup();
             }
+            return;
+        }
+        if self.picker.is_some() {
+            self.picker_key(key);
             return;
         }
         if self.dialog.is_some() {
@@ -1132,7 +1211,11 @@ impl App {
                 PostMessageW(hwnd, WM_APP + 3, 0, 0);
             }
             n if n == WM_APP + 3 => self.fit(),
-            n if n == self.taskbar => tray(hwnd, NIM_ADD, ""),
+            specimen::DRAWN if self.mode == Mode::Editor => self.redraw(),
+            n if n == self.taskbar => {
+                tray(hwnd, NIM_ADD);
+                self.studio.icon(hwnd);
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN
                 if self.studio.hot.draft.is_some()
                     && self.popup.is_none()
@@ -1173,6 +1256,7 @@ impl App {
                 self.studio.hot.draft = None;
                 self.request(false)
             }
+            WM_TIMER if w == TOAST_TIMER => self.expire(),
             WM_TIMER if w == 11 => {
                 KillTimer(hwnd, 11);
                 self.waiting = false;
@@ -1196,17 +1280,23 @@ impl App {
                     self.redraw();
                 }
             }
+            WM_MOUSEWHEEL if self.picker.is_some() => self.picker_wheel((w >> 16) as i16 > 0),
             WM_MOUSEWHEEL if self.mode == Mode::Editor => {
                 self.action(if (w >> 16) as i16 > 0 { 38 } else { 36 })
             }
             WM_KEYDOWN => self.keyboard(w),
+            WM_CHAR if self.picker.is_some() => self.picker_type(w),
             WM_SETCURSOR if (l & 0xffff) == HTCLIENT as isize => {
                 let cursor = if self.mode == Mode::Selection {
                     IDC_CROSS
+                } else if self.hit(self.mouse) == FONT_CARD {
+                    IDC_ARROW
                 } else if self.hit(self.mouse) > 0 {
                     IDC_HAND
+                } else if self.picker.is_some() {
+                    IDC_ARROW
                 } else if self.mode == Mode::Editor && self.input.is_null() {
-                    IDC_CROSS
+                    self.canvas_cursor()
                 } else {
                     IDC_ARROW
                 };
@@ -1272,7 +1362,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
     let result = APP.with(|cell| {
         cell.try_borrow_mut()
             .ok()
-            .and_then(|mut a| a.as_mut()?.event(msg, w, l))
+            .and_then(|mut a| {
+                let app = a.as_mut()?;
+                let result = app.event(msg, w, l);
+                app.announce();
+                result
+            })
     });
     if let Some(r) = result {
         return r;
@@ -1290,6 +1385,16 @@ unsafe fn animating(hwnd: HWND) -> bool {
         app.is_ok_and(|a| a.as_ref().is_some_and(|a| a.stage.motion.busy()))
     });
     busy && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
+}
+/// Whether something on the canvas is following the mouse.
+fn dragging() -> bool {
+    APP.with(|a| {
+        let app = a.try_borrow();
+        app.is_ok_and(|a| {
+            let app = a.as_ref();
+            app.is_some_and(|a| a.pan.is_some() || a.doc.as_ref().is_some_and(|d| d.drag.is_some()))
+        })
+    })
 }
 /// Waits for the screen to refresh, instead of a timer that drifts from it.
 unsafe fn next_frame() {
@@ -1332,7 +1437,7 @@ unsafe fn message_loop(hwnd: HWND) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
         // Moving the mouse also paints: one frame per screen refresh is enough.
-        if msg.message == WM_PAINT && msg.hwnd == hwnd && animating(hwnd) {
+        if msg.message == WM_PAINT && msg.hwnd == hwnd && (animating(hwnd) || dragging()) {
             next_frame();
         }
     }
@@ -1403,7 +1508,7 @@ fn main() {
         // Black title bar. Windows 10 ignores this attribute.
         DwmSetWindowAttribute(hwnd, 35, (&0i32 as *const i32).cast(), 4);
         let mut app = App::new(hwnd);
-        tray(hwnd, NIM_ADD, "");
+        tray(hwnd, NIM_ADD);
         app.settings();
         APP.with(|a| *a.borrow_mut() = Some(app));
         InvalidateRect(hwnd, null(), 0);
@@ -1418,7 +1523,7 @@ fn main() {
                 UnregisterHotKey(hwnd, app.hot);
             }
         });
-        tray(hwnd, NIM_DELETE, "");
+        tray(hwnd, NIM_DELETE);
         DestroyWindow(hwnd);
         CloseHandle(event);
         gp::GdiplusShutdown(token);

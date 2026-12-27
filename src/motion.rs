@@ -24,11 +24,15 @@ pub enum Part {
     Show,
     Place,
     Layer,
+    Lift,
+    Toast,
+    Face,
     // One-shot effects started with `kick`.
     Shake,
     Flash,
     Done,
     Cap,
+    Pop,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Curve {
@@ -38,6 +42,8 @@ pub enum Curve {
     Out,
     /// Things that travel across the screen. Skipped with reduced motion.
     InOut,
+    /// Goes slightly past the target and returns. Only for rare, playful moments.
+    Back,
 }
 impl Curve {
     pub fn at(self, t: f32) -> f32 {
@@ -45,6 +51,7 @@ impl Curve {
             Curve::Ease => (0.25, 0.1, 0.25, 1.0),
             Curve::Out => (0.23, 1.0, 0.32, 1.0),
             Curve::InOut => (0.77, 0.0, 0.175, 1.0),
+            Curve::Back => (0.34, 1.56, 0.64, 1.0),
         };
         if t <= 0.0 || t >= 1.0 {
             return t.clamp(0.0, 1.0);

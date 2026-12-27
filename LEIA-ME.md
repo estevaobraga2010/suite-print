@@ -35,6 +35,7 @@ Os modos podem funcionar juntos e compartilham uma sessão de codificação. Par
 - Em **Selecionar jogo**, escolha o executável em execução, por exemplo **cs2.exe**. Outra opção é escolher **Só o jogo** com **Jogo em foco** e ligar a gravação ou o replay pelo atalho enquanto o jogo estiver em primeiro plano. O som fica vinculado àquele processo e seus filhos. Isso não limita a imagem à janela do jogo. Ao encerrar o processo, a gravação e o replay param. Se reiniciar o jogo, selecione o processo novamente.
 - Para mudar as opções, primeiro desligue a gravação e o replay. Escolha resolução, quadros por segundo, bitrate, formato e modo de taxa na seção **Vídeo**. Clique no nome de um ajuste para ver a explicação. O padrão inicial é 1080p60 a 12 Mb/s, com 30 segundos de replay. A taxa e a duração determinam o consumo de memória. Em resolução nativa, a imagem segue diretamente do DirectX para o NVENC. Quando o tamanho muda, o redimensionamento usa CPU e a codificação continua na GPU.
 - **Vídeos** abre a pasta de saída, localizada em **Videos** ao lado do executável portátil ou em **Vídeos\Suite Print** na edição instalada. Os arquivos ficam locais, sujeitos à sincronização que você configurar no Windows.
+- O aplicativo não usa as notificações do Windows. Início e fim da gravação, replay, arquivos salvos e falhas aparecem por instantes no canto inferior direito da janela, no máximo dois por vez. Com a janela fechada, o ícone da bandeja mostra um ponto vermelho (gravação) ou verde (replay).
 - Se um atalho estiver ocupado, use os botões ou o menu da bandeja. O Suite Print não altera as teclas de outros aplicativos.
 
 ## Capturar e editar
@@ -45,7 +46,8 @@ Os modos podem funcionar juntos e compartilham uma sessão de codificação. Par
 - O **temporizador** permite abrir menus antes da captura. Para capturar imediatamente, escolha **Sem atraso**.
 - Em **Desenhar**, escolha ponta redonda, quadrada, marca-texto ou tracejado. Use **−** e **+** para ajustar a espessura de 1 a 100 pixels.
 - Use **Seta** e **Retângulo** para destacar detalhes. **Ocultar** cobre a área com um bloco opaco. Confira o resultado antes de compartilhar. O arquivo original continua intacto se você salvar com outro nome.
-- Em **Texto**, clique para inserir, arraste para mover e use a alça para redimensionar. Dois cliques editam o texto e **Delete** o remove. **Ctrl + Enter** aplica. Em **Inserir imagem**, escolha o arquivo e clique na captura.
+- Em **Texto**, clique para inserir, arraste para mover e use a alça para redimensionar. Dois cliques editam o texto e **Delete** o remove. **Ctrl + Enter** aplica. Em **Inserir imagem**, escolha o arquivo: ela aparece no centro da captura, pronta para arrastar, redimensionar pelos cantos ou girar pela alça.
+- O botão com o nome da fonte abre a lista de fontes instaladas. Digite para buscar, use a roda ou as setas para percorrer e clique para aplicar. Negrito, itálico, sublinhado, tachado e tamanho ficam na parte de baixo. **Esc** ou **Enter** fecha.
 - **Ctrl + Z** desfaz, **Ctrl + Y** refaz, **Ctrl + C** copia a imagem final e **Ctrl + S** salva em PNG. A roda do mouse amplia ou reduz, o botão direito arrasta a visualização e **Ctrl + 0** ajusta a imagem. O zoom não altera a resolução salva.
 
 ## Desenvolvimento
