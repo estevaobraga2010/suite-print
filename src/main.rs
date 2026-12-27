@@ -20,6 +20,7 @@ mod capture;
 mod chime;
 mod draw;
 mod editor;
+mod gpu;
 mod mic;
 mod motion;
 mod record;
@@ -100,7 +101,7 @@ fn help_info(idx: usize) -> (&'static str, &'static str) {
         ),
         3 => (
             "Formato do vídeo (codec)",
-            "Os vídeos são gravados em H.264, que abre em praticamente qualquer reprodutor, site ou no Discord.\nA gravação é feita pela placa de vídeo (NVENC).",
+            "Os vídeos são gravados em H.264, que abre em praticamente qualquer reprodutor, site ou no Discord.\nO aplicativo reconhece a sua placa de vídeo e usa o codificador dela: NVENC (NVIDIA), AMF (AMD) ou Quick Sync (Intel). Se nenhum funcionar, usa o processador (CPU), o que pesa mais no jogo.",
         ),
         4 => (
             "Modo de taxa (VBR / CBR)",
@@ -1669,6 +1670,11 @@ fn main() {
         app.settings();
         APP.with(|a| *a.borrow_mut() = Some(app));
         InvalidateRect(hwnd, null(), 0);
+        APP.with(|a| {
+            if let Some(app) = &*a.borrow() {
+                gpu::prepare(app.studio.cfg.clone(), app.cfg.dir.clone(), hwnd);
+            }
+        });
         message_loop(hwnd);
         APP.with(|a| {
             if let Some(mut app) = a.borrow_mut().take() {

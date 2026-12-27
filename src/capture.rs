@@ -195,6 +195,51 @@ unsafe fn duplicate(adapter: &Com, output: &Com, rotation: i32) -> Option<Surfac
     }
     None
 }
+#[repr(C)]
+struct Card {
+    name: [u16; 128],
+    vendor: u32,
+    device: u32,
+    subsystem: u32,
+    revision: u32,
+    memory: [usize; 3],
+    luid: [u32; 2],
+}
+/// Graphics cards, in the order FFmpeg counts them.
+pub unsafe fn adapters() -> Vec<gpu::Adapter> {
+    let mut list = vec![];
+    let Some(dll) = Library::load("dxgi.dll") else { return list };
+    let Some(create) = GetProcAddress(dll.0, c"CreateDXGIFactory1".as_ptr().cast()) else { return list };
+    let create: FactoryFn = std::mem::transmute(create);
+    let mut factory = Com::default();
+    if create(&GUID::from_u128(0x770aae78_f26f_4dba_a829_253c83d1b387), &mut factory.0) != 0 {
+        return list;
+    }
+    let main = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+    for index in 0..32 {
+        let Some(adapter) = factory.item(12, index) else { break };
+        let mut card: Card = zeroed();
+        if call!(adapter,8,(*mut Card)->i32,&mut card) != 0 {
+            continue;
+        }
+        // The version of the driver, asked through IDXGIDevice.
+        let mut driver = 0i64;
+        let device = GUID::from_u128(0x54ec77fa_1377_44e6_8c32_88fd5f44c84c);
+        call!(adapter,9,(*const GUID,*mut i64)->i32,&device,&mut driver);
+        let output = (0..32).map_while(|j| adapter.item(7, j)).position(|output| {
+            let mut desc: Output = zeroed();
+            call!(output,7,(*mut Output)->i32,&mut desc) == 0 && desc.attached != 0 && desc.monitor == main
+        });
+        list.push(gpu::Adapter {
+            index,
+            vendor: card.vendor,
+            name: from_buf(&card.name),
+            driver,
+            output: output.map(|j| j as u32),
+        });
+    }
+    list
+}
 pub unsafe fn dxgi(window: HWND) -> Option<Surface> {
     let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
     let dll = Library::load("dxgi.dll")?;

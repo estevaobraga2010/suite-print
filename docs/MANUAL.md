@@ -24,7 +24,9 @@
 
 ## Vídeo e replay
 
-O vídeo é gerado pela GPU (NVIDIA NVENC) em H.264, com áudio AAC estéreo, em MP4. Se a inicialização falhar, o programa avisa. Não há troca automática para um codificador de software.
+O vídeo é gerado em H.264, com áudio AAC estéreo, em MP4. Na primeira abertura, o programa reconhece a placa de vídeo e testa o codificador dela por um instante, com uma imagem de exemplo, sem capturar a tela nem salvar nada: NVENC (NVIDIA), AMF (AMD) ou Quick Sync (Intel). O escolhido aparece em **Vídeo**, ao lado de H.264. O teste se repete quando a placa ou o driver muda.
+
+Se o codificador da placa falhar, o programa tenta o codificador de vídeo do Windows (**GPU**) e, por último, o processador (**CPU**, em âmbar), que pesa mais no jogo. Nesse caso, atualize o driver de vídeo e abra o programa de novo.
 
 Clique no atalho exibido à direita de **Gravar**, **Ativar replay** ou **Salvar clipe**. Pressione a nova combinação ou use os botões e a lista de teclas. Selecione **Salvar atalho** ou pressione **Enter**. Para desfazer a edição, pressione **Esc**. Para voltar ao atalho original daquela função, clique em **Padrão** e salve.
 

@@ -906,6 +906,13 @@ fn render_ui() {
             ui::paint(&mut a, panel.dc);
             fs::create_dir_all("target/qa").unwrap();
             assert!(panel.save(Path::new("target/qa/settings.png")));
+            for (name, kind) in [("intel", gpu::Kind::Qsv), ("cpu", gpu::Kind::Cpu)] {
+                gpu::pretend(Some(kind));
+                ui::paint(&mut a, panel.dc);
+                assert!(panel.save(Path::new(&format!("target/qa/settings-{name}.png"))));
+            }
+            gpu::pretend(None);
+            ui::paint(&mut a, panel.dc);
             for (i, y) in [204, 278, 352].into_iter().enumerate() {
                 assert_eq!(a.hit((330, y)), EDIT_KEY + i);
                 assert_eq!(a.hit((80, y)), REC + i);
@@ -2119,6 +2126,7 @@ fn readme_images() {
             a.studio.start = std::time::Instant::now() - std::time::Duration::from_secs(754);
             a.studio.mic.on = true;
             a.studio.mic.pretend(0.7, false);
+            gpu::pretend(Some(gpu::Kind::Nvenc));
             ui::paint(&mut a, panel.dc);
             // The icon resource only exists in the final executable.
             fill(panel.dc, R(20, 20, 44, 44), 0);

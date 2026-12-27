@@ -861,7 +861,7 @@ impl Ui {
         let icon = if icon.is_null() { app_icon() } else { icon };
         DrawIconEx(dc, self.u(RX), self.u(20), icon, self.u(44), self.u(44), 0, null_mut(), DI_NORMAL);
         self.text(RX + 56, 20, 220, 44, "Suite Print", 24, true, FG);
-        self.text_right(RX + RW - 60, 22, 60, 44, "2.1.3", SMALL, MUTED);
+        self.text_right(RX + RW - 60, 22, 60, 44, "2.2.0", SMALL, MUTED);
 
         // Capture is what the app is for, so it is the only tile always lit.
         let r = self.r(RX, 84, RW, 76);
@@ -1024,7 +1024,10 @@ impl Ui {
         y += ROW;
         self.row(y, l(3), Some(3), true);
         // Only one format: it plays everywhere, and Windows has no HEVC decoder.
-        self.text_right(LR - 170, y, 170, ROW, "H.264", BODY, ink);
+        let format = gpu::found().map_or("H.264".into(), |k| format!("H.264 · {}", k.name()));
+        // The processor works, but it takes speed from the game.
+        let tone = if gpu::found() == Some(gpu::Kind::Cpu) { WARN } else { ink };
+        self.text_right(LR - 260, y, 260, ROW, &format, BODY, tone);
         y += ROW;
         self.row(y, l(4), Some(4), false);
         self.segments(RC, y + 6, 85, ["CBR", "VBR"], c.vbr as usize, ink);

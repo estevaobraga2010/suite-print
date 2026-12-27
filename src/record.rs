@@ -1,5 +1,6 @@
-//! One NVENC session feeds both manual recordings and a bounded replay cache.
+//! One encoder session feeds both manual recordings and a bounded replay cache.
 use super::*;
+use gpu::{Kind, Plan, Way};
 use std::{
     collections::VecDeque,
     io::{self, BufWriter, Read, Write},
@@ -51,8 +52,16 @@ pub struct Config {
     pub vbr: bool,
     /// Voice to add to the sound; silent while the microphone is off.
     pub mic: mic::Line,
+    /// A drawn picture in place of the screen, to test an encoder.
+    sample: bool,
     #[cfg(test)]
     pub pattern: bool,
+    /// Encoder to test, instead of the best one.
+    #[cfg(test)]
+    pub only: Option<Kind>,
+    /// Cards to pretend this computer has.
+    #[cfg(test)]
+    pub pretend: Option<Plan>,
 }
 impl Config {
     pub fn parse_prefs(text: &str) -> (u32, u32, u32, bool, u32, bool) {
@@ -113,8 +122,13 @@ impl Config {
             res,
             vbr,
             mic: mic::Line::default(),
+            sample: false,
             #[cfg(test)]
             pattern: false,
+            #[cfg(test)]
+            only: None,
+            #[cfg(test)]
+            pretend: None,
         }
     }
     pub fn dimensions(&self) -> (i32, i32) {
@@ -152,30 +166,40 @@ impl Config {
             self.vbr as u8
         )
     }
-    fn encoder(&self, screen: (i32, i32), offset: f64, epoch: Epoch) -> Command {
+    fn encoder(&self, plan: &Plan, way: Way, screen: (i32, i32), offset: f64, epoch: Epoch) -> Command {
         let (w, h) = self.dimensions();
         let fps = self.fps;
-        let mut source = format!("ddagrab=output_idx=0:framerate={fps}:draw_mouse=1:dup_frames=1");
+        let mut source = format!(
+            "ddagrab=output_idx={}:framerate={fps}:draw_mouse=1:dup_frames=1",
+            plan.output
+        );
+        if self.sample {
+            source = format!("testsrc2=s={w}x{h}:r={fps}:d=1,format=bgra,hwupload");
+        }
         // Shift every picture by the time the first one took to arrive. The fps filter
         // below repeats that picture back to zero: `-shortest` stalls on a late start.
         let align = format!(",setpts='if(eq(N,0),st(0,max(0,(RTCTIME-{})/1000000/TB)),0);PTS+ld(0)'", epoch.unix);
         source += &align;
-        // At native resolution Direct3D textures go straight into NVENC (zero-copy).
+        // At native resolution Direct3D textures go straight into NVENC or AMF (zero-copy).
         // When scaling to 720p/2K/4K, fall back to fast_bilinear because ffmpeg's
         // scale_d3d11 rejects ddagrab texture pools on current Windows builds.
-        if screen != (w, h) {
+        let pixels = if way.kind == Kind::Cpu { "yuv420p" } else { "nv12" };
+        if screen != (w, h) || !way.direct {
             source +=
-                &format!(",hwdownload,format=bgra,scale={w}:{h}:flags=fast_bilinear,format=nv12");
+                &format!(",hwdownload,format=bgra,scale={w}:{h}:flags=fast_bilinear,format={pixels}");
         }
         #[cfg(test)]
         if self.pattern {
-            source = format!("testsrc2=s=640x480:r={fps},drawtext=fontfile='C\\:/Windows/Fonts/arial.ttf':text='%{{pts}}':fontsize=45:fontcolor=white:box=1:boxcolor=black:x=120:y=200,realtime,scale={w}:{h},format=nv12") + &align;
+            source = format!("testsrc2=s=640x480:r={fps},drawtext=fontfile='C\\:/Windows/Fonts/arial.ttf':text='%{{pts}}':fontsize=45:fontcolor=white:box=1:boxcolor=black:x=120:y=200,realtime,scale={w}:{h},format={pixels}") + &align;
         }
         let mut cmd = command(&self.ff);
         let target = format!("{}M", self.rate);
         let peak_mbps = (self.rate * 3 / 2).max(self.rate + 4);
         let peak = format!("{peak_mbps}M");
         let buf = format!("{}M", peak_mbps * 2);
+        // The card that drives the main display captures it.
+        let device = format!("d3d11va=dx:{}", plan.adapter);
+        cmd.args(["-init_hw_device", &device, "-filter_hw_device", "dx"]);
         cmd.args([
             "-f",
             "f32le",
@@ -195,28 +219,29 @@ impl Config {
             "[v]",
             "-map",
             "0:a",
-            "-c:v",
-            "h264_nvenc",
         ]);
+        let options = match (way.kind, self.vbr) {
+            (Kind::Nvenc, true) => "h264_nvenc -preset p4 -tune hq -rc vbr -cq 23",
+            (Kind::Nvenc, false) => "h264_nvenc -preset p3 -tune ll -rc cbr",
+            (Kind::Amf, true) => "h264_amf -usage transcoding -quality balanced -profile:v high -rc vbr_peak",
+            (Kind::Amf, false) => "h264_amf -usage transcoding -quality speed -profile:v high -rc cbr",
+            // Quick Sync takes equal average and peak as a constant rate.
+            (Kind::Qsv, true) => "h264_qsv -preset medium -profile:v high",
+            (Kind::Qsv, false) => "h264_qsv -preset faster -profile:v high",
+            (Kind::Windows, true) => "h264_mf -hw_encoding 1 -profile:v 100 -rate_control pc_vbr",
+            (Kind::Windows, false) => "h264_mf -hw_encoding 1 -profile:v 100 -rate_control cbr",
+            (Kind::Cpu, _) => "libopenh264 -profile:v high -rc_mode bitrate -slices 4",
+        };
+        cmd.arg("-c:v").args(options.split(' ')).args(["-b:v", &target]);
         if self.vbr {
-            cmd.args([
-                "-preset",
-                "p4",
-                "-tune",
-                "hq",
-                "-rc",
-                "vbr",
-                "-cq",
-                "23",
-                "-b:v",
-                &target,
-                "-maxrate",
-                &peak,
-                "-bufsize",
-                &buf,
-            ]);
-        } else {
-            cmd.args(["-preset", "p3", "-tune", "ll", "-rc", "cbr", "-b:v", &target]);
+            cmd.args(["-maxrate", &peak, "-bufsize", &buf]);
+        } else if way.kind != Kind::Nvenc {
+            cmd.args(["-maxrate", &target, "-bufsize", &target]);
+        }
+        if way.kind != Kind::Nvenc {
+            // A clip may start at any keyframe, so each one carries the headers.
+            // NVENC already does it by itself.
+            cmd.args(["-bsf:v", "dump_extra=freq=keyframe"]);
         }
         cmd.args([
             "-bf",
@@ -247,6 +272,40 @@ impl Config {
         .stderr(Stdio::piped());
         cmd
     }
+}
+/// Encodes half a second of a drawn picture, in silence and in memory only. The
+/// screen is never looked at: the user has not asked to record yet.
+pub fn works(cfg: &Config, plan: &Plan, way: Way) -> bool {
+    let cfg = Config { sample: true, ..cfg.clone() };
+    let Ok(mut child) = cfg.encoder(plan, way, cfg.dimensions(), 0., Epoch::now()).stderr(Stdio::null()).spawn() else {
+        return false;
+    };
+    let mut pipe = child.stdin.take().unwrap();
+    let feed = thread::spawn(move || {
+        let _ = pipe.write_all(&vec![0; 48000 / 2 * 8]);
+    });
+    let mut output = child.stdout.take().unwrap();
+    let read = thread::spawn(move || {
+        let mut data = vec![];
+        let _ = output.read_to_end(&mut data);
+        data
+    });
+    let begun = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if begun.elapsed() < Duration::from_secs(8) => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let _ = feed.join();
+    let data = read.join().unwrap_or_default();
+    let mut ring = Ring::default();
+    status && ring.push(&data, 5, cfg.fps, &mut None).is_ok() && !ring.chunks.is_empty()
 }
 fn command(ff: &Path) -> Command {
     let mut c = Command::new(ff);
@@ -368,12 +427,13 @@ struct Encoder {
     errors: JoinHandle<String>,
     output: Receiver<Vec<u8>>,
     reader: Option<JoinHandle<()>>,
+    name: &'static str,
 }
 impl Encoder {
-    fn open(cfg: &Config, screen: (i32, i32), offset: f64) -> Res<Self> {
+    fn open(cfg: &Config, plan: &Plan, way: Way, screen: (i32, i32), offset: f64) -> Res<Self> {
         let epoch = Epoch::now();
         let mut child = cfg
-            .encoder(screen, offset, epoch)
+            .encoder(plan, way, screen, offset, epoch)
             .spawn()
             .map_err(|e| format!("FFmpeg: {e}"))?;
         let pipe = child.stdin.take().unwrap();
@@ -435,6 +495,7 @@ impl Encoder {
             errors,
             output: rx,
             reader: Some(reader),
+            name: way.kind.name(),
         })
     }
     fn close(mut self) -> String {
@@ -458,7 +519,8 @@ impl Encoder {
             format!("WASAPI: {audio}")
         } else {
             format!(
-                "NVENC / DXGI: {}",
+                "{} / DXGI: {}",
+                self.name,
                 log.lines()
                     .find(|s| !s.contains("DTS"))
                     .unwrap_or("sem quadros")
@@ -583,7 +645,7 @@ impl Ring {
             if max > 0 {
                 if let Some((_, buf)) = self.chunks.back_mut() {
                     if self.frames > fps * 4 || buf.len() > 32 * 1024 * 1024 {
-                        return Err(io::Error::other("NVENC: intervalo de quadros inválido"));
+                        return Err(io::Error::other("Vídeo: intervalo de quadros inválido"));
                     }
                     Arc::make_mut(buf).extend_from_slice(p);
                     self.bytes += PACKET;
@@ -710,7 +772,7 @@ fn finish(
     drop(rec.writer);
     if !rec.started {
         let _ = fs::remove_file(rec.path);
-        return Err("Aguarde o primeiro quadro do NVENC.".into());
+        return Err("Aguarde o primeiro quadro do vídeo.".into());
     }
     let tx = notify.clone();
     let ff = cfg.ff.clone();
@@ -750,8 +812,20 @@ fn run(
     let mut previous = 0;
     let mut retries = 0;
     let mut health = Instant::now();
+    #[cfg(not(test))]
+    let plan = gpu::plan();
+    #[cfg(test)]
+    let plan = {
+        let mut plan = cfg.pretend.clone().unwrap_or_else(gpu::plan);
+        plan.ways.retain(|w| cfg.only.is_none_or(|kind| w.kind == kind));
+        plan
+    };
+    let mut ways = plan.ways.clone().into_iter();
+    let mut way = ways.next().ok_or("Sem codificador de vídeo.")?;
+    // The first refusal says more than the one of the last resort.
+    let mut refusal = None;
     let result = 'session: loop {
-        let enc = match Encoder::open(&cfg, size, clock.elapsed().as_secs_f64()) {
+        let enc = match Encoder::open(&cfg, &plan, way, size, clock.elapsed().as_secs_f64()) {
             Ok(e) => e,
             Err(e) => break Err(e),
         };
@@ -895,7 +969,19 @@ fn run(
             ring.pmt.clear();
             continue;
         }
-        break Err(why);
+        // An encoder that never gave a picture gives way to the next one. When the
+        // capture itself or the sound is at fault, another encoder would not help.
+        if !ready && !why.starts_with("WASAPI") && !why.contains("ddagrab") {
+            refusal.get_or_insert(why.clone());
+            if let Some(next) = ways.next() {
+                way = next;
+                ring.partial.clear();
+                ring.pat.clear();
+                ring.pmt.clear();
+                continue;
+            }
+        }
+        break Err(refusal.unwrap_or(why));
     };
     if let Some(f) = out {
         if let Err(e) = finish(f, &cfg, &mut workers, &notify) {
@@ -980,11 +1066,74 @@ mod tests {
     #[test]
     #[ignore = "requires audio device and NVENC"]
     fn nvenc_pipeline() {
+        pipeline(Some(Kind::Nvenc));
+    }
+    #[test]
+    #[ignore = "requires audio device; the two encoders for cards without their own"]
+    fn fallback_pipeline() {
+        pipeline(Some(Kind::Windows));
+        pipeline(Some(Kind::Cpu));
+    }
+    #[test]
+    #[ignore = "uses the GPU, once for each encoder"]
+    fn encoders_of_this_computer() {
+        let mut cfg = Config::load(&Prefs::load());
+        cfg.ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
+        println!("{:#?}", unsafe { capture::adapters() });
+        let plan = gpu::plan();
+        println!("{plan:?}");
+        for vbr in [true, false] {
+            cfg.vbr = vbr;
+            for kind in [Kind::Nvenc, Kind::Amf, Kind::Qsv, Kind::Windows, Kind::Cpu] {
+                for direct in [true, false] {
+                    if direct && !matches!(kind, Kind::Nvenc | Kind::Amf) {
+                        continue;
+                    }
+                    let begun = Instant::now();
+                    let ok = works(&cfg, &plan, Way { kind, direct });
+                    println!("vbr={vbr} {kind:?} direct={direct}: {ok}, {} ms", begun.elapsed().as_millis());
+                    // Whatever the cards, these must be there; so must the preferred one.
+                    assert!(ok || kind != Kind::Cpu && Some(kind) != plan.ways.first().map(|w| w.kind));
+                }
+            }
+        }
+    }
+    /// A refused encoder must give way to one that works, by itself.
+    #[test]
+    #[ignore = "requires audio device and a computer without an AMD card"]
+    fn refused_encoder_gives_way() {
+        let mut cfg = Config::load(&Prefs::load());
+        cfg.ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
+        cfg.folder = std::env::current_dir().unwrap().join("target/qa/video");
+        (cfg.game, cfg.pid) = (true, Some(std::process::id()));
+        // The plan of a computer with an AMD card.
+        let amd = gpu::Adapter { index: 0, vendor: 0x1002, name: "AMD".into(), driver: 0, output: Some(0) };
+        cfg.pretend = Some(Plan::new(&[amd]));
+        let job = start(cfg, true, false);
+        let mut saved = None;
+        while let Ok(e) = job.rx.recv_timeout(Duration::from_secs(20)) {
+            match e {
+                Event::Ready => {
+                    thread::sleep(Duration::from_secs(2));
+                    job.tx.send(Action::Exit).unwrap();
+                }
+                Event::Saved(p) => saved = Some(p),
+                Event::Fail(e) => panic!("{e}"),
+                Event::Stopped => break,
+                _ => {}
+            }
+        }
+        let file = saved.expect("nothing saved");
+        println!("{}", file.display());
+        let _ = fs::remove_file(file);
+    }
+    fn pipeline(only: Option<Kind>) {
         let p = Prefs::load();
         let mut cfg = Config::load(&p);
         cfg.ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
         cfg.folder = std::env::current_dir().unwrap().join("target/qa/video");
         cfg.pattern = true;
+        cfg.only = only;
         cfg.seconds = 5;
         cfg.fps = 60;
         cfg.rate = 6;
@@ -1003,7 +1152,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(14))
                 .expect("timeout")
             {
-                Event::Ready => println!("NVENC ready"),
+                Event::Ready => println!("{only:?} ready"),
                 Event::Buffer(n, _) => {
                     println!("buffer {n}");
                     if n == 5 && !clipped {
@@ -1041,7 +1190,8 @@ pub fn live_frame_test() {
     cfg.fps = 60;
     for res in [1080u32, 720] {
         cfg.res = res;
-        let enc = Encoder::open(&cfg, screen(), 0.).unwrap();
+        let plan = gpu::plan();
+        let enc = Encoder::open(&cfg, &plan, plan.ways[0], screen(), 0.).unwrap();
         let mut r = Ring::default();
         let deadline = Instant::now() + Duration::from_secs(7);
         while r.duration(60) < 1 && Instant::now() < deadline {

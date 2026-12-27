@@ -1,43 +1,91 @@
 using System;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
+using System.Windows;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Suite Print Setup")]
 [assembly: AssemblyCompany("Estevão Braga")]
-[assembly: AssemblyVersion("2.1.3.0")]
+[assembly: AssemblyVersion("2.2.0.0")]
 
-class Setup : Form
+// Installs, updates and removes. The window is in Window.cs.
+static class Setup
 {
-    const string Product="Suite Print", Exe=Product+".exe", Un="RemoveSuitePrint.exe", Lang="SuitePrint.language";
+    internal const string Version="2.2.0", Product="Suite Print", Exe=Product+".exe", Un="RemoveSuitePrint.exe", Lang="SuitePrint.language";
     const string Key=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\EstevaoBraga.SuitePrint";
     static readonly string[] Codes={"en","pt-BR","ru","zh-CN","ja"};
     internal static int language;
     internal static string T(int row) { return Words[row,language]; }
     static string Root { get { return (string)Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,"InstallLocation","") ?? ""; } }
-    static bool Busy()
+    internal static bool Busy()
     {
         System.Threading.EventWaitHandle handle;
         if(!System.Threading.EventWaitHandle.TryOpenExisting(@"Local\ScreenShotGlass.Open.6FD09C43",out handle)) return false;
         handle.Dispose();
         return true;
     }
-    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [STAThread] static void Main(string[] args)
     {
-        SetProcessDPIAware();
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
         try
         {
-            if(args.Length==1 && (args[0]=="/remove" || args[0]=="/clean")) { Remove(args[0]); return; }
-            using(var form=new Setup()) Application.Run(form);
+            Page first=Page.Language;
+            string mode=args.Length==1?args[0]:"";
+            if(mode=="/remove" || mode=="/clean")
+            {
+                if(string.IsNullOrEmpty(Root)) return;
+                if(mode=="/remove"?!string.Equals(Self,Path.Combine(Root,Un),StringComparison.OrdinalIgnoreCase):!IsCleaner) return;
+                first=mode=="/remove"?Page.Ask:Page.Removing;
+            }
+            language=StartLanguage(mode=="");
+            var app=new Application();
+            // Ends without the crash window of Windows, but never in silence.
+            app.DispatcherUnhandledException+=delegate(object s,System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e) {
+                e.Handled=true;
+                MessageBox.Show(T(26)+"\n"+e.Exception.Message,Product);
+                app.Shutdown(1);
+            };
+            app.Run(new SetupWindow(first));
         }
         catch(Exception ex) { MessageBox.Show(T(26)+"\n"+ex.Message,Product); }
+    }
+    static string Self { get { return Assembly.GetExecutingAssembly().Location; } }
+    internal static bool Updating { get { return !string.IsNullOrEmpty(Root); } }
+    internal static bool LinkTaken { get { return File.Exists(DesktopLink); } }
+    internal static string StartFolder { get { return Updating?Root:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs",Product); } }
+    /// The language of the installed app; for a new one, the language of Windows.
+    static int StartLanguage(bool setup)
+    {
+        string file=Updating?Path.Combine(Root,Lang):null;
+        if(file!=null && File.Exists(file)) return Math.Max(0,Array.IndexOf(Codes,File.ReadAllText(file).Trim()));
+        if(!setup) return 0;
+        string two=System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+        return Math.Max(0,Array.FindIndex(Codes,c=>c.StartsWith(two)));
+    }
+
+    /// Part done, from 0 to 1, and the file at hand.
+    internal static Action<double,string> Progress;
+    static long copied, total;
+    static void Begin()
+    {
+        copied=total=0;
+        foreach(string name in new[]{"SuitePrintApp","RemoveApp","Encoder","EncoderLicense","EncoderNotice"})
+            using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream(name)) total+=s.Length;
+    }
+    /// Counts what is read from the installer: the video encoder is compressed in it.
+    static void Copy(Stream from,Stream to,Stream source,string dest)
+    {
+        var buffer=new byte[256*1024];
+        long before=source.Position;
+        int n;
+        while((n=from.Read(buffer,0,buffer.Length))>0)
+        {
+            to.Write(buffer,0,n);
+            var tell=Progress;
+            if(tell!=null) tell(Math.Min(.99,(copied+source.Position-before)/(double)total),Path.GetFileName(dest));
+        }
+        copied+=source.Length;
     }
 
     static readonly string[] MediaFiles={@"Media\ffmpeg.exe",@"Media\LICENSE.txt",@"Media\FFmpeg.txt"};
@@ -47,8 +95,8 @@ class Setup : Form
         using(var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write))
         {
             if(compressed)
-                using(var gzip=new System.IO.Compression.GZipStream(input,System.IO.Compression.CompressionMode.Decompress)) gzip.CopyTo(output);
-            else input.CopyTo(output);
+                using(var gzip=new System.IO.Compression.GZipStream(input,System.IO.Compression.CompressionMode.Decompress)) Copy(gzip,output,input,dest);
+            else Copy(input,output,input,dest);
         }
     }
     static void ExtractMedia(string dir)
@@ -82,24 +130,23 @@ class Setup : Form
         }
         else if(string.Equals((string)link.TargetPath,target,StringComparison.OrdinalIgnoreCase)) File.Delete(path);
     }
-    static void Remove(string mode)
+    /// The remover cannot delete itself: a copy in the temporary folder does it.
+    internal static void StartCleaning()
+    {
+        string copy=Path.Combine(Path.GetTempPath(),"RemoveSuitePrint-"+Guid.NewGuid().ToString("N")+".exe");
+        File.Copy(Path.Combine(Root,Un),copy);
+        Process.Start(new ProcessStartInfo(copy,"/clean"){WorkingDirectory=Path.GetTempPath(),UseShellExecute=false});
+    }
+    static bool IsCleaner { get {
+        return string.Equals(Path.GetDirectoryName(Self),Path.GetTempPath().TrimEnd('\\'),StringComparison.OrdinalIgnoreCase)
+            && Path.GetFileName(Self).StartsWith("RemoveSuitePrint-");
+    } }
+    internal static void Clean()
     {
         string dir=Root;
         if(string.IsNullOrEmpty(dir)) return;
         string langPath=Path.Combine(dir,Lang), remover=Path.Combine(dir,Un);
-        if(File.Exists(langPath)) language=Math.Max(0,Array.IndexOf(Codes,File.ReadAllText(langPath).Trim()));
-        if(Busy()) { MessageBox.Show(T(17),Product); return; }
-        if(mode=="/remove")
-        {
-            if(!string.Equals(Application.ExecutablePath,remover,StringComparison.OrdinalIgnoreCase)) return;
-            if(MessageBox.Show(T(19),T(18),MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes) return;
-            string copy=Path.Combine(Path.GetTempPath(),"RemoveSuitePrint-"+Guid.NewGuid().ToString("N")+".exe");
-            File.Copy(remover,copy);
-            Process.Start(new ProcessStartInfo(copy,"/clean"){WorkingDirectory=Path.GetTempPath(),UseShellExecute=false});
-            return;
-        }
-        if(!string.Equals(Path.GetDirectoryName(Application.ExecutablePath),Path.GetTempPath().TrimEnd('\\'),StringComparison.OrdinalIgnoreCase)
-            || !Path.GetFileName(Application.ExecutablePath).StartsWith("RemoveSuitePrint-")) return;
+        if(Busy()) throw new IOException(T(17));
         for(int i=0;i<40 && File.Exists(remover);i++)
         {
             try { File.Delete(remover); }
@@ -114,7 +161,6 @@ class Setup : Form
         RemoveMedia(dir);
         Registry.CurrentUser.DeleteSubKey(Key,false);
         if(Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length==0) Directory.Delete(dir);
-        MessageBox.Show(T(20),Product);
     }
 
     // Replace only files owned by this installation. Stage all data
@@ -151,7 +197,7 @@ class Setup : Form
         try
         {
             using(var app=Assembly.GetExecutingAssembly().GetManifestResourceStream("SuitePrintApp"))
-            using(var dest=File.Create(Path.Combine(stage,Exe))) app.CopyTo(dest);
+            using(var dest=File.Create(Path.Combine(stage,Exe))) Copy(app,dest,app,Exe);
             Extract("RemoveApp",Path.Combine(stage,Un),false);
             ExtractMedia(stage);
             File.WriteAllText(Path.Combine(stage,Lang),Codes[language]);
@@ -162,7 +208,7 @@ class Setup : Form
                 count++;
             }
             if(!hasMedia){ Directory.Move(Path.Combine(stage,"Media"),mediaRoot);addedMedia=true; }
-            using(var key=Registry.CurrentUser.OpenSubKey(Key,true)) key.SetValue("DisplayVersion","2.1.3");
+            using(var key=Registry.CurrentUser.OpenSubKey(Key,true)) key.SetValue("DisplayVersion",Version);
             committed=true;
         }
         catch
@@ -195,6 +241,7 @@ class Setup : Form
     internal static void Install(string dir,bool desktop)
     {
         if(Busy()) throw new IOException(T(17));
+        Begin();
         if(!string.IsNullOrEmpty(Root)) { Upgrade(dir); return; }
         if(!System.Text.RegularExpressions.Regex.IsMatch(dir,@"^[A-Za-z]:\\") ||
             dir.Length>215 || Path.GetPathRoot(dir)==dir || File.Exists(dir) ||
@@ -210,7 +257,7 @@ class Setup : Form
             using(var output=new FileStream(target,FileMode.CreateNew,FileAccess.Write))
             {
                 added.Add(target);
-                payload.CopyTo(output);
+                Copy(payload,output,payload,target);
             }
             added.Add(remover);
             Extract("RemoveApp",remover,false);
@@ -224,7 +271,7 @@ class Setup : Form
                 key.SetValue("InstallLocation",dir);
                 key.SetValue("DisplayName",Product);
                 key.SetValue("Publisher","Estevão Braga");
-                key.SetValue("DisplayVersion","2.1.3");
+                key.SetValue("DisplayVersion",Version);
                 key.SetValue("DisplayIcon",target);
                 key.SetValue("Desktop",desktop?1:0);
                 key.SetValue("UninstallString","\""+remover+"\" /remove");
@@ -243,165 +290,6 @@ class Setup : Form
         }
     }
 
-    readonly bool updating=!string.IsNullOrEmpty(Root);
-    int page;
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        base.OnPaint(e);
-        using(var line=new SolidBrush(Color.FromArgb(42,42,48)))
-            e.Graphics.FillRectangle(line,0,0,ClientSize.Width,8);
-        using(var active=new SolidBrush(accent))
-            e.Graphics.FillRectangle(active,0,0,ClientSize.Width*(page+1)/4,8);
-    }
-    readonly Label title=new Label(), info=new Label(), note=new Label(), step=new Label();
-    readonly ComboBox languages=new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList, FlatStyle=FlatStyle.Flat };
-    readonly TextBox terms=new TextBox { Multiline=true, ReadOnly=true, ScrollBars=ScrollBars.Vertical };
-    readonly TextBox folder=new TextBox();
-    readonly CheckBox accept=new CheckBox(), shortcut=new CheckBox(), launch=new CheckBox();
-    readonly Button back=new Button(), next=new Button(), cancel=new Button(), browse=new Button();
-    // Same palette as src/ui.rs.
-    static readonly Color accent=Color.FromArgb(43,101,255), black=Color.Black;
-    void Place(Control item,int x,int y,int w,int h)
-    {
-        item.SetBounds(x,y,w,h);
-        Controls.Add(item);
-        if(item is Button)
-        {
-            var button=(Button)item;
-            button.FlatStyle=FlatStyle.Flat;
-            button.FlatAppearance.BorderSize=0;
-            button.BackColor=item==next?accent:Color.FromArgb(42,42,48);
-            button.ForeColor=Color.White;
-            button.FlatAppearance.MouseOverBackColor=item==next?Color.FromArgb(74,125,255):Color.FromArgb(59,59,68);
-            button.Cursor=Cursors.Hand;
-        }
-        if(item is TextBox || item is ComboBox) { item.BackColor=Color.FromArgb(29,29,34); item.ForeColor=Color.White; }
-        if(item is Label) { ((Label)item).UseMnemonic=false; ((Label)item).AutoEllipsis=true; }
-    }
-    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        // Dark title bar. Older Windows versions ignore the attribute.
-        int on=1;
-        DwmSetWindowAttribute(Handle,20,ref on,4);
-    }
-    internal Setup()
-    {
-        Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); SuspendLayout();
-        AutoScaleMode=AutoScaleMode.Dpi;
-        AutoScaleDimensions=new SizeF(96,96);
-        Font=new Font("Segoe UI Semibold",10.5f);
-        BackColor=black;
-        ForeColor=Color.White;
-        FormBorderStyle=FormBorderStyle.FixedDialog;
-        MaximizeBox=false;
-        StartPosition=FormStartPosition.CenterScreen;
-        ClientSize=new Size(650,482);
-        Place(new Label {Text="Suite Print 2.1.3, por Estevão Braga",ForeColor=Color.FromArgb(156,156,166)},28,22,500,27);
-        Place(step,565,22,75,27);
-        title.Font=new Font("Segoe UI",20,FontStyle.Bold);
-        Place(title,26,61,600,45);
-        Place(info,28,120,590,54);
-        Place(languages,30,182,370,34);
-        languages.Items.AddRange(new object[]{"English","Português (Brasil)","Русский","简体中文","日本語"});
-        languages.SelectedIndex=1;
-        Place(terms,30,114,590,226);
-        Place(accept,30,350,590,46);
-        Place(folder,30,177,450,32);
-        Place(browse,490,171,130,38);
-        Place(shortcut,30,227,590,44);
-        Place(note,28,283,590,100);
-        note.ForeColor=Color.FromArgb(214,214,220);
-        Place(launch,30,195,590,50);
-        Place(cancel,30,414,125,40);
-        Place(back,348,414,125,40);
-        Place(next,485,414,135,40);
-        folder.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs",Product);
-        if(updating)
-        {
-            folder.Text=Root;
-            folder.ReadOnly=true;
-            string lang=Path.Combine(Root,Lang);
-            if(File.Exists(lang)) languages.SelectedIndex=Math.Max(0,Array.IndexOf(Codes,File.ReadAllText(lang).Trim()));
-        }
-        language=languages.SelectedIndex;
-        languages.SelectedIndexChanged+=delegate { language=languages.SelectedIndex; accept.Checked=false; Render(); };
-        accept.CheckedChanged+=delegate { next.Enabled=accept.Checked || page!=1; };
-        browse.Click+=delegate {
-            using(var dialog=new FolderBrowserDialog { Description=T(27),SelectedPath=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) })
-                if(dialog.ShowDialog(this)==DialogResult.OK)
-                    folder.Text=string.Equals(Path.GetFileName(dialog.SelectedPath),Product,StringComparison.OrdinalIgnoreCase)?dialog.SelectedPath:Path.Combine(dialog.SelectedPath,Product);
-        };
-        cancel.Click+=delegate { Close(); };
-        back.Click+=delegate { page--; Render(); };
-        next.Click+=delegate { Advance(); };
-        AcceptButton=next;
-        CancelButton=cancel;
-        Render();
-        ResumeLayout(true);
-    }
-    void Advance()
-    {
-        try
-        {
-            if(page==1 && !accept.Checked) return;
-            if(page==2)
-            {
-                string path=folder.Text.Trim().TrimEnd('\\');
-                if(!System.Text.RegularExpressions.Regex.IsMatch(path,@"^[A-Za-z]:\\")) throw new IOException(T(16));
-                path=Path.GetFullPath(path);
-                Install(path,shortcut.Checked);
-                folder.Text=path;
-            }
-            if(page==3)
-            {
-                if(launch.Checked)
-                {
-                    if(Busy()) { MessageBox.Show(this,T(17),Text); return; }
-                    Process.Start(Path.Combine(folder.Text,Exe));
-                }
-                Close();
-                return;
-            }
-            page++;
-            Render();
-        }
-        catch(Exception ex) { MessageBox.Show(this,T(26)+"\n\n"+ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning); }
-    }
-    void Render()
-    {
-        Text=Product+"  ·  "+T(0);
-        Invalidate();
-        step.Text=(page+1)+" / 4";
-        title.Text=T(new[]{1,6,8,13}[page]);
-        info.Visible=page!=1;
-        info.Text=page==0?T(2):page==2?T(9):T(24)+"\r\n"+folder.Text;
-        languages.Visible=page==0;
-        terms.Visible=accept.Visible=page==1;
-        terms.Text=Terms[language].Replace("\n","\r\n");
-        terms.Select(0,0);
-        accept.Text=T(7);
-        browse.Visible=folder.Visible=shortcut.Visible=page==2;
-        browse.Text=T(10);
-        shortcut.Text=T(11);
-        note.Visible=page>=2;
-        note.Text=page==2?T(27):T(23)+"\r\n"+Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),Product);
-        launch.Visible=page==3;
-        launch.Text=T(14);
-        next.Text=T(page==2?12:page==3?15:3);
-        next.Enabled=page!=1 || accept.Checked;
-        if(updating && page==2)
-        {
-            title.Text=T(28); info.Text=T(29); folder.Width=browse.Right-folder.Left;
-            shortcut.Visible=browse.Visible=false;
-            note.Text=T(17); next.Text=T(30);
-        }
-        back.Visible=page==1 || page==2;
-        back.Text=T(4);
-        cancel.Visible=page!=3;
-        cancel.Text=T(5);
-    }
     internal static readonly string[] Terms={
 "I am Estevão Braga, the developer of Suite Print. Do you agree to use this screen capture and editing app under the following terms?\n\nPrivacy\nScreenshots may include multiple displays. When you turn on recording or replay, Suite Print continuously captures display 1 and either desktop or selected app audio, including while minimized. Replay uses a temporary memory buffer. Recording writes locally. The microphone is off until you turn it on; then your voice is added to recordings and replay, and the app listens to it only during those or while its settings window is open. No telemetry or automatic sharing. Stop both modes to end video capture. FFmpeg is included under LGPLv3. See Media/FFmpeg.txt.\n\nYour files\nYou choose what to save and where. The app stores your language and shortcut locally. A folder synced by another service may upload files under that service’s settings. Only capture content you have permission to use and check for sensitive information before sharing.\n\nResponsibility\nTo the extent permitted by law, I accept no liability for damage to your device or loss of data resulting from use of this software. This does not limit mandatory rights or exclude liability that cannot legally be waived.\n\nAccept to install. If you disagree, cancel setup.",
 "Sou Estevão Braga, desenvolvedor do Suite Print. Você aceita usar este programa de captura e edição de tela nas condições abaixo?\n\nPrivacidade\nO recorte pode incluir vários monitores. Ao ligar a gravação ou o replay, o Suite Print captura continuamente a tela 1 e o áudio do desktop ou do aplicativo escolhido, mesmo na bandeja. O replay usa memória temporária. Gravações e clipes salvos ficam em arquivos locais. O microfone vem desligado. Se você ligar, sua voz entra nas gravações e no replay, e o programa só o escuta durante eles ou com a janela de configurações aberta. Não coleta telemetria e não compartilha arquivos automaticamente. Desligue os dois modos para encerrar a captura de vídeo. Inclui FFmpeg sob LGPLv3. Consulte Media/FFmpeg.txt.\n\nSeus arquivos\nVocê escolhe o que salvar e onde. O idioma e o atalho ficam armazenados localmente. Se a pasta for sincronizada por outro serviço, ele poderá enviar arquivos conforme suas configurações. Capture apenas conteúdo autorizado e confira se há dados sensíveis antes de compartilhar.\n\nResponsabilidade\nNa medida permitida pela legislação aplicável, não me responsabilizo por danos ao seu dispositivo ou perda de dados decorrentes do uso do programa. Permanecem garantidos os direitos obrigatórios e as responsabilidades que a lei não permite excluir.\n\nAceite para instalar. Se discordar, cancele a instalação.",
@@ -439,8 +327,13 @@ class Setup : Form
         { "The operation could not be completed.", "Não foi possível concluir a operação.", "Не удалось завершить операцию.", "操作未完成。", "操作を完了できませんでした。" },
         { "Use Browse to choose a parent folder. Setup adds a Suite Print subfolder.", "Escolha a pasta em Procurar. O instalador acrescenta a subpasta Suite Print.", "Выберите папку через «Обзор». Будет добавлена подпапка Suite Print.", "使用“浏览”选择父文件夹，安装程序将添加 Suite Print 子文件夹。", "「参照」で選んだ場所に Suite Print フォルダーを追加します。" },
         { "Update Suite Print", "Atualizar o Suite Print", "Обновить Suite Print", "更新 Suite Print", "Suite Print を更新" },
-        { "Version 2.1.3 keeps your screenshots, shortcut and settings.", "A versão 2.1.3 mantém suas capturas, o atalho e as preferências.", "Снимки и настройки сохранятся.", "保留截图、快捷键和设置。", "画像と設定は保持されます。" },
+        { "Version 2.2.0 keeps your screenshots, shortcut and settings.", "A versão 2.2.0 mantém suas capturas, o atalho e as preferências.", "Снимки и настройки сохранятся.", "保留截图、快捷键和设置。", "画像と設定は保持されます。" },
         { "Update", "Atualizar", "Обновить", "更新", "更新する" },
+        { "Installing…", "Instalando…", "Установка…", "正在安装…", "インストール中…" },
+        { "Updating…", "Atualizando…", "Обновление…", "正在更新…", "更新中…" },
+        { "Uninstalling…", "Desinstalando…", "Удаление…", "正在卸载…", "アンインストール中…" },
+        { "All done", "Tudo pronto", "Готово", "已完成", "完了しました" },
+        { "Update complete", "Atualização concluída", "Обновление завершено", "更新完成", "更新が完了しました" },
     };
 }
 

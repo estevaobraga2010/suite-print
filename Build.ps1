@@ -42,7 +42,6 @@ try {
     if($LASTEXITCODE){throw 'Rust build failed'}
     & .\target\release\package.exe
     if($LASTEXITCODE){throw 'Resource packaging failed'}
-    $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     New-Item -ItemType Directory -Path 'Instalador' -Force | Out-Null
     if(!(Test-Path 'target\ffmpeg.gz') -or (Get-Item 'target\ffmpeg.gz').LastWriteTimeUtc -lt (Get-Item 'Media\ffmpeg.exe').LastWriteTimeUtc){
         $inputFile=[IO.File]::OpenRead("$PWD\Media\ffmpeg.exe")
@@ -55,16 +54,15 @@ try {
         }finally{$inputFile.Dispose()}
         Move-Item -LiteralPath 'target\ffmpeg.gz.tmp' -Destination 'target\ffmpeg.gz' -Force
     }
-    & $csc /nologo /codepage:65001 /target:winexe /optimize+ /win32icon:assets\SuitePrint.ico /out:target\RemoveSuitePrint.exe setup\Setup.cs
-    if($LASTEXITCODE){throw 'Uninstaller failed'}
-    & $csc /nologo /codepage:65001 /target:winexe /optimize+ /win32icon:assets\SuitePrint.ico '/resource:Suite Print.exe,SuitePrintApp' '/resource:target\ffmpeg.gz,Encoder' '/resource:Media\LICENSE.txt,EncoderLicense' '/resource:Media\FFmpeg.txt,EncoderNotice' '/resource:target\RemoveSuitePrint.exe,RemoveApp' '/out:Instalador\Suite Print Setup.exe' setup\Setup.cs
-    if($LASTEXITCODE){throw 'Setup failed'}
+    $source='setup\Setup.cs','setup\Window.cs','setup\Look.cs'
+    & .\setup\Compile.ps1 -Out 'target\RemoveSuitePrint.exe' -Sources $source
+    & .\setup\Compile.ps1 -Out 'Instalador\Suite Print Setup.exe' -Sources $source -Resources 'Suite Print.exe,SuitePrintApp','target\ffmpeg.gz,Encoder','Media\LICENSE.txt,EncoderLicense','Media\FFmpeg.txt,EncoderNotice','target\RemoveSuitePrint.exe,RemoveApp'
     $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Resolve-Path 'Instalador\Suite Print Setup.exe').Path))
     $payload=$assembly.GetManifestResourceStream('SuitePrintApp')
     try {
         if((Get-FileHash -InputStream $payload).Hash -ne (Get-FileHash 'Suite Print.exe').Hash){throw 'Payload mismatch'}
     } finally { $payload.Dispose() }
-    Write-Host 'Suite Print 2.1.3 - OK'
+    Write-Host 'Suite Print 2.2.0 - OK'
 } finally {
     $env:PATH=$originalPath
     $env:CARGO_HOME=$originalCargo
