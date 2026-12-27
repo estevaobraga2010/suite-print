@@ -180,9 +180,6 @@ fn render_ui() {
             // Custom animated dropdown preview
             if let Some((items, active)) = a.studio.menu_data(SIZE) {
                 a.open_popup(SIZE, items, active);
-                if let Some(p) = a.popup.as_mut() {
-                    p.progress = 1.0;
-                }
                 ui::paint(&mut a, panel.dc);
                 assert!(panel.save(Path::new("target/qa/popup.png")));
                 a.popup = None;
@@ -594,6 +591,273 @@ fn studio_hotkeys() {
         }
         fs::remove_dir(dir).unwrap();
         UnregisterHotKey(hwnd, app.hot);
+        DestroyWindow(hwnd);
+        gp::GdiplusShutdown(token);
+    }
+}
+
+/// Frame cost. Run in release: `cargo test --release paint_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark"]
+fn paint_cost() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            let time = |a: &mut App, name: &str| {
+                let out = Surface::new(a.size.0, a.size.1).unwrap();
+                ui::paint(a, out.dc);
+                let t = std::time::Instant::now();
+                for i in 0..60 {
+                    a.mouse = (60 + i * 5, 210);
+                    ui::paint(a, out.dc);
+                }
+                GdiFlush();
+                println!("{name}: {:.2} ms", t.elapsed().as_secs_f64() * 1000. / 60.);
+            };
+            a.size = (ui::W, ui::H);
+            time(&mut a, "settings");
+            a.stage = ui::Stage::new(Motion::new(false));
+            let out = Surface::new(ui::W, ui::H).unwrap();
+            for (name, open) in [("dialog opening", true), ("dialog closing", false)] {
+                if open {
+                    a.warn("Teste")
+                } else {
+                    a.dialog = None
+                }
+                let (mut n, t) = (0, std::time::Instant::now());
+                ui::paint(&mut a, out.dc);
+                while a.stage.motion.busy() {
+                    ui::paint(&mut a, out.dc);
+                    n += 1;
+                }
+                println!("{name}: {:.2} ms", t.elapsed().as_secs_f64() * 1000. / n as f64);
+            }
+            let ms = |name: &str, f: &mut dyn FnMut()| {
+                let t = std::time::Instant::now();
+                for _ in 0..50 {
+                    f();
+                    GdiFlush();
+                }
+                println!("  {name}: {:.2} ms", t.elapsed().as_secs_f64() * 20.);
+            };
+            let r = R(330, 300, 480, 200);
+            let (x, y) = (grab(out.dc, r).unwrap(), grab(out.dc, r).unwrap());
+            let pose = Pose { scale: 0.97, origin: (0.5, 0.5), shift: (0., 0.), alpha: 0.5 };
+            ms("compose", &mut || compose(out.dc, r, &x, &y, pose, 17));
+            ms("grab", &mut || drop(grab(out.dc, r)));
+            ms("round", &mut || round_argb(out.dc, R(10, 10, 170, 36), 10, 0xff2a2a30, 0));
+            ms("large round", &mut || round_argb(out.dc, R(392, 10, 728, 290), 16, 0xff2a2a30, 0));
+            ms("label", &mut || label(out.dc, R(10, 10, 170, 36), "Resolução", 15, false, 0xffffff, false));
+            let screen = GetDC(null_mut());
+            println!("  refresh: {} Hz", GetDeviceCaps(screen, VREFRESH as i32));
+            ReleaseDC(null_mut(), screen);
+            a.stage = ui::Stage::new(Motion::new(true));
+            a.mode = Mode::Selection;
+            a.size = (1920, 1080);
+            a.shot = Surface::new(1920, 1080);
+            a.anchor = Some((40, 40));
+            let screen = Surface::new(1920, 1080).unwrap();
+            ui::paint(&mut a, screen.dc);
+            a.mouse = (1500, 900);
+            ms("selection drag 1080p", &mut || ui::paint(&mut a, screen.dc));
+            (a.shot, a.anchor) = (None, None);
+            a.mode = Mode::Editor;
+            a.size = (1160, 790);
+            let image = Surface::new(1920, 1080).unwrap();
+            fill(image.dc, R(0, 0, 1920, 1080), 0x284453);
+            a.doc = Doc::new(image);
+            time(&mut a, "editor");
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+
+/// Every transition must pass through intermediate frames and rest exactly on
+/// the picture drawn without animation. Strips go to `target/qa/motion-*.png`.
+#[test]
+fn transitions_settle() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            (a.studio.lang, a.cfg.lang) = (1, 1);
+            (a.status, a.error) = (String::new(), false);
+            a.stage.motion.reduced = false;
+            // The recording clock stays at zero, or it could tick mid-comparison.
+            a.studio.start += std::time::Duration::from_secs(3600);
+            fs::create_dir_all("target/qa").unwrap();
+            let run = |a: &mut App, name: &str, area: R, change: &mut dyn FnMut(&mut App)| {
+                let mut out = Surface::new(a.size.0, a.size.1).unwrap();
+                a.stage.motion.instant = false;
+                for _ in 0..200 {
+                    ui::paint(a, out.dc);
+                    if !a.stage.motion.busy() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let first = out.pixels().to_vec();
+                change(a);
+                let strip = Surface::new(area.2 * 3, area.3 * 2).unwrap();
+                let mut between = 0;
+                let start = std::time::Instant::now();
+                let marks = [20, 60, 110, 170, 260];
+                for (i, ms) in marks.into_iter().enumerate() {
+                    let at = std::time::Duration::from_millis(ms);
+                    std::thread::sleep(at.saturating_sub(start.elapsed()));
+                    ui::paint(a, out.dc);
+                    between += (out.pixels() != first.as_slice()) as i32;
+                    let (x, y) = (i as i32 % 3 * area.2, i as i32 / 3 * area.3);
+                    BitBlt(strip.dc, x, y, area.2, area.3, out.dc, area.0, area.1, SRCCOPY);
+                }
+                while a.stage.motion.busy() {
+                    assert!(start.elapsed().as_secs() < 4, "{name} never ends");
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    ui::paint(a, out.dc);
+                }
+                BitBlt(strip.dc, area.2 * 2, area.3, area.2, area.3, out.dc, area.0, area.1, SRCCOPY);
+                assert!(strip.save(Path::new(&format!("target/qa/motion-{name}.png"))));
+                assert!(between > 0, "{name} did not move");
+                let settled = out.pixels().to_vec();
+                a.stage = ui::Stage::new(Motion::new(true));
+                ui::paint(a, out.dc);
+                let off = settled.iter().zip(out.pixels()).filter(|(l, r)| **l != **r).count();
+                assert_eq!(off, 0, "{name} rests on a different picture");
+            };
+            a.size = (ui::W, ui::H);
+            let rail = R(10, 74, 380, 330);
+            run(&mut a, "record", rail, &mut |a| a.studio.rec = true);
+            run(&mut a, "replay", R(10, 240, 380, 330), &mut |a| {
+                (a.studio.replay, a.studio.buffered) = (true, 12)
+            });
+            run(&mut a, "clip", rail, &mut |a| a.stage.motion.kick((Part::Flash, CLIP), 700.));
+            run(&mut a, "stop", rail, &mut |a| {
+                (a.studio.rec, a.studio.replay) = (false, false)
+            });
+            run(&mut a, "hover", rail, &mut |a| a.mouse = (80, 120));
+            run(&mut a, "press", rail, &mut |a| {
+                a.pressed = 13;
+            });
+            a.pressed = 0;
+            a.mouse = (-1, -1);
+            run(&mut a, "toggle", R(720, 60, 410, 360), &mut |a| {
+                a.studio.cfg.fps = 90 - a.studio.cfg.fps;
+                a.studio.cfg.vbr = !a.studio.cfg.vbr;
+                a.cfg.quick = !a.cfg.quick;
+                a.mods ^= 1;
+            });
+            run(&mut a, "saved", R(720, 20, 410, 100), &mut |a| a.done(9));
+            run(&mut a, "menu", R(720, 220, 410, 330), &mut |a| {
+                let (items, active) = a.studio.menu_data(SIZE).unwrap();
+                a.open_popup(SIZE, items, active);
+            });
+            run(&mut a, "menu-close", R(720, 220, 410, 330), &mut |a| a.close_popup());
+            run(&mut a, "sheet", R(300, 220, 540, 370), &mut |a| a.studio.hot.begin(1));
+            run(&mut a, "sheet-close", R(300, 220, 540, 370), &mut |a| a.studio.hot.draft = None);
+            run(&mut a, "dialog", R(300, 220, 540, 370), &mut |a| a.warn("Teste"));
+            a.dialog = None;
+            a.mode = Mode::Editor;
+            a.size = (1050, 630);
+            let image = Surface::new(1920, 1080).unwrap();
+            fill(image.dc, R(0, 0, 1920, 1080), 0x284453);
+            a.doc = Doc::new(image);
+            run(&mut a, "tool", R(0, 0, 420, 130), &mut |a| {
+                a.doc.as_mut().unwrap().set(Tool::Text)
+            });
+            run(&mut a, "ink", R(0, 560, 420, 70), &mut |a| a.doc.as_mut().unwrap().ink = SWATCHES[3]);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+
+/// Real message loop, window almost outside the screen: clicks a help button and
+/// checks that the animation follows the screen refresh, then goes idle.
+#[test]
+#[ignore = "opens a window at the edge of the desktop"]
+fn frame_pace() {
+    unsafe {
+        let token = graphics();
+        let instance = GetModuleHandleW(null());
+        let class = wide("SuitePrint.Test.Pace");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..zeroed()
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            null(),
+            WS_POPUP,
+            GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) - 2,
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            ui::W,
+            ui::H,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        let mut app = App::new(null_mut());
+        if app.hot != 0 {
+            UnregisterHotKey(null_mut(), app.hot);
+        }
+        app.hwnd = hwnd;
+        app.stage = ui::Stage::new(Motion::new(false));
+        app.measure();
+        APP.with(|a| *a.borrow_mut() = Some(app));
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd);
+        let target = HELP_BASE;
+        let r = APP.with(|a| {
+            let a = a.borrow();
+            let hits = &a.as_ref().unwrap().hits;
+            hits.iter().find(|h| h.0 == target).unwrap().1
+        });
+        let at = ((r.1 + r.3 / 2) << 16 | (r.0 + r.2 / 2)) as isize;
+        let window = hwnd as usize;
+        let script = std::thread::spawn(move || {
+            let hwnd = window as HWND;
+            let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+            for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                PostMessageW(hwnd, msg, 0, at);
+                pause(80);
+            }
+            pause(1500);
+            PostMessageW(hwnd, WM_APP + 99, 0, 0);
+            PostMessageW(hwnd, WM_QUIT, 0, 0);
+        });
+        message_loop(hwnd);
+        script.join().unwrap();
+        let app = APP.with(|a| a.borrow_mut().take()).unwrap();
+        assert!(app.dialog.is_some(), "the click did not run on release");
+        assert!(!app.stage.motion.busy());
+        let frames = FRAMES.with(|f| f.borrow().clone());
+        let mut gaps: Vec<f64> = frames
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_secs_f64() * 1000.)
+            .collect();
+        gaps.sort_by(f64::total_cmp);
+        println!(
+            "{} frames, median {:.1} ms, p90 {:.1} ms, max {:.1} ms",
+            frames.len(),
+            gaps[gaps.len() / 2],
+            gaps[gaps.len() * 9 / 10],
+            gaps[gaps.len() - 1]
+        );
+        // About 400 ms of motion in 1.7 s: more would mean it never rests.
+        assert!(frames.len() >= 12 && (*frames.last().unwrap() - frames[0]).as_millis() < 900);
+        drop(app);
         DestroyWindow(hwnd);
         gp::GdiplusShutdown(token);
     }

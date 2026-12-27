@@ -246,10 +246,16 @@ impl App {
                             b.text()
                         );
                     }
-                    Err(e) => self.studio.hot.draft.as_mut().unwrap().error = e,
+                    Err(e) => {
+                        self.studio.hot.draft.as_mut().unwrap().error = e;
+                        self.stage.motion.kick((Part::Shake, KEY_SAVE), 380.);
+                    }
                 }
             }
             _ => {}
+        }
+        if !matches!(id, KEY_CANCEL | KEY_SAVE) {
+            self.stage.motion.kick((Part::Cap, 0), 260.);
         }
         self.redraw();
     }
@@ -286,6 +292,7 @@ impl App {
         if matches!(b.key,44|48..=57|65..=90|96..=105|112..=135) {
             d.binding = b;
             d.error.clear();
+            self.stage.motion.kick((Part::Cap, 0), 260.);
         } else {
             d.error = names(8, self.cfg.lang).into();
         }

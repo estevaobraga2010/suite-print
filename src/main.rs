@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 use std::{
     cell::RefCell,
+    collections::HashMap,
     fs,
     mem::{size_of, zeroed},
     path::{Path, PathBuf},
@@ -17,10 +18,12 @@ mod bindings;
 use bindings::*;
 mod capture;
 mod editor;
+mod motion;
 mod record;
 mod strings;
 mod surface;
 use editor::*;
+use motion::{Motion, Part};
 use surface::*;
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -38,7 +41,9 @@ enum Mode {
     Selection,
     Editor,
 }
-const ANIM_TIMER: usize = 49;
+/// A click shorter than this still shows the button going down and up.
+const PRESS_MS: u64 = 90;
+const MOUSE_LEFT: u32 = 0x02a3; // WM_MOUSELEAVE
 const HELP_BASE: usize = 800;
 const HELP_LAST: usize = 809;
 const DIALOG_OK: usize = 900;
@@ -93,7 +98,6 @@ pub struct Popup {
     pub items: Vec<(usize, String)>,
     pub active: usize,
     pub anchor: R,
-    pub progress: f32,
     pub scroll: i32,
 }
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -139,6 +143,20 @@ struct App {
     taskbar: u32,
     popup: Option<Popup>,
     dialog: Option<Dialog>,
+    /// Control held down by the left button, and the last one pressed.
+    pressed: usize,
+    tapped: Option<(usize, std::time::Instant)>,
+    stage: ui::Stage,
+}
+/// Controls that open a menu react on press; everything else on release.
+fn opens_menu(id: usize) -> bool {
+    matches!(id, SIZE | RATE | GAME | LENGTH | KEY_MENU | 8 | 10 | 31 | 33)
+}
+/// Windows setting "animate controls and elements inside windows".
+unsafe fn reduced_motion() -> bool {
+    let mut on = 1i32;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0);
+    on == 0
 }
 impl App {
     unsafe fn new(hwnd: HWND) -> Self {
@@ -173,7 +191,11 @@ impl App {
             taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             popup: None,
             dialog: None,
+            pressed: 0,
+            tapped: None,
+            stage: ui::Stage::new(Motion::new(hwnd.is_null())),
         };
+        a.stage.motion.reduced = reduced_motion();
         if !hwnd.is_null() {
             a.apply(false);
             a.studio.hot.register(hwnd);
@@ -431,6 +453,7 @@ impl App {
             tray(self.hwnd, NIM_MODIFY, &self.status);
             return;
         }
+        self.stage.clear();
         self.shot = Some(shot);
         self.mode = Mode::Selection;
         self.anchor = None;
@@ -478,6 +501,7 @@ impl App {
         mi.cbSize = size_of::<MONITORINFO>() as _;
         GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi);
         self.shot = None;
+        self.stage.clear();
         self.doc = Some(doc);
         self.mode = Mode::Editor;
         self.notice.clear();
@@ -500,15 +524,12 @@ impl App {
             items,
             active,
             anchor,
-            progress: 0.0,
             scroll,
         });
-        SetTimer(self.hwnd, ANIM_TIMER, 16, None);
         self.redraw();
     }
     unsafe fn close_popup(&mut self) {
         if self.popup.take().is_some() {
-            KillTimer(self.hwnd, ANIM_TIMER);
             self.redraw();
         }
     }
@@ -516,7 +537,6 @@ impl App {
         let Some(p) = self.popup.take() else {
             return;
         };
-        KillTimer(self.hwnd, ANIM_TIMER);
         let Some(&(chosen, _)) = p.items.get(index) else {
             return;
         };
@@ -558,6 +578,7 @@ impl App {
         self.dialog = None;
         self.shot = None;
         self.back = None;
+        self.stage.clear();
         self.doc = None;
         self.anchor = None;
         self.pan = None;
@@ -677,6 +698,26 @@ impl App {
         self.redraw();
     }
 
+    /// "Done" check mark over the button.
+    fn done(&mut self, id: usize) {
+        self.stage.motion.kick((Part::Done, id), 1300.);
+    }
+    /// "Not possible now" shake.
+    fn shake(&mut self, id: usize) {
+        self.stage.motion.kick((Part::Shake, id), 380.);
+    }
+    /// Control to be drawn pressed in this frame, and until when at least.
+    fn held(&self, now: std::time::Instant) -> (usize, Option<std::time::Instant>) {
+        if self.pressed != 0 {
+            return (if self.hit(self.mouse) == self.pressed { self.pressed } else { 0 }, None);
+        }
+        match self.tapped {
+            Some((id, at)) if at + std::time::Duration::from_millis(PRESS_MS) > now => {
+                (id, Some(at + std::time::Duration::from_millis(PRESS_MS)))
+            }
+            _ => (0, None),
+        }
+    }
     unsafe fn action(&mut self, id: usize) {
         let hwnd = self.hwnd;
         let mut pt = zeroed();
@@ -718,12 +759,22 @@ impl App {
                 SIZE | RATE | GAME | LENGTH => {
                     if self.studio.running.is_some() {
                         self.studio.invoke(id, hwnd, p, &self.cfg, false);
+                        self.shake(id);
                     } else if let Some((items, active)) = self.studio.menu_data(id) {
                         self.open_popup(id, items, active);
                         return;
                     }
                 }
-                REC..=RC => self.studio.invoke(id, hwnd, p, &self.cfg, false),
+                REC..=RC => {
+                    let ignored = self.studio.stopping || id == FOLDER;
+                    self.studio.invoke(id, hwnd, p, &self.cfg, false);
+                    if ignored {
+                    } else if id == CLIP && self.studio.replay {
+                        self.stage.motion.kick((Part::Flash, CLIP), 700.);
+                    } else if self.studio.bad {
+                        self.shake(id);
+                    }
+                }
                 1 | 2 | 4 => self.mods ^= id as u32,
                 8 => {
                     let items: Vec<_> = keys()
@@ -734,7 +785,14 @@ impl App {
                     self.open_popup(8, items, active);
                     return;
                 }
-                9 => self.apply(true),
+                9 => {
+                    self.apply(true);
+                    if self.error {
+                        self.shake(9);
+                    } else {
+                        self.done(9);
+                    }
+                }
                 10 => {
                     let items: Vec<_> = [0, 3, 5, 10]
                         .into_iter()
@@ -810,6 +868,11 @@ impl App {
             26 => {
                 let ok = d.composed.copy(hwnd);
                 self.notice = self.cfg.s(if ok { 54 } else { 63 }).into();
+                if ok {
+                    self.done(26);
+                } else {
+                    self.shake(26);
+                }
             }
             27 => {
                 if let Some(p) = file(hwnd, &self.cfg, true) {
@@ -819,7 +882,9 @@ impl App {
                     }
                     self.notice =
                         format!("{}{}", self.cfg.s(if ok { 44 } else { 45 }), p.display());
-                    if !ok {
+                    if ok {
+                        self.done(27);
+                    } else {
                         let msg = self.notice.clone();
                         self.warn(&msg);
                     }
@@ -901,8 +966,30 @@ impl App {
         }
         let hit = self.hit(p);
         let area = self.area();
-        if msg == WM_MOUSEMOVE && prev != hit {
-            self.redraw();
+        if msg == WM_MOUSEMOVE {
+            if prev != hit {
+                self.redraw();
+            }
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut track);
+        }
+        // Buttons run on release, so the press is visible and can be cancelled
+        // by dragging away.
+        if self.pressed != 0 {
+            if msg == WM_LBUTTONUP {
+                let id = std::mem::take(&mut self.pressed);
+                ReleaseCapture();
+                self.redraw();
+                if id == hit {
+                    self.action(id);
+                }
+            }
+            return;
         }
         if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
             if self.popup.is_some() && hit < MENU_ITEM {
@@ -910,7 +997,14 @@ impl App {
                 return;
             }
             if hit != 0 {
-                self.action(hit);
+                self.tapped = Some((hit, std::time::Instant::now()));
+                if opens_menu(hit) {
+                    self.action(hit);
+                } else {
+                    self.pressed = hit;
+                    SetCapture(self.hwnd);
+                }
+                self.redraw();
                 return;
             }
             if !self.input.is_null() || self.dialog.is_some() {
@@ -1058,16 +1152,16 @@ impl App {
                     self.redraw();
                 }
             }
-            WM_TIMER if w == ANIM_TIMER => {
-                if let Some(p) = self.popup.as_mut() {
-                    p.progress = (p.progress + 0.14).min(1.0);
-                    if p.progress >= 1.0 {
-                        KillTimer(hwnd, ANIM_TIMER);
-                    }
+            MOUSE_LEFT => {
+                if self.mode != Mode::Selection && self.pressed == 0 {
+                    self.mouse = (-1, -1);
                     self.redraw();
-                } else {
-                    KillTimer(hwnd, ANIM_TIMER);
                 }
+                return None;
+            }
+            WM_SETTINGCHANGE => {
+                self.stage.motion.reduced = reduced_motion();
+                return None;
             }
             WM_TIMER if w == POLL => {
                 self.studio.poll(hwnd);
@@ -1088,9 +1182,11 @@ impl App {
             | WM_RBUTTONUP => self.mouse_event(msg, (l as i16 as i32, (l >> 16) as i16 as i32)),
             WM_CAPTURECHANGED => {
                 self.pan = None;
+                self.pressed = 0;
                 if let Some(d) = self.doc.as_mut() {
                     d.finish();
                 }
+                self.redraw();
             }
             WM_MOUSEWHEEL if self.popup.is_some() => {
                 if let Some(p) = self.popup.as_mut() {
@@ -1187,6 +1283,60 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
     }
     DefWindowProcW(hwnd, msg, w, l)
 }
+/// Whether the next frame would differ. A hidden window never animates.
+unsafe fn animating(hwnd: HWND) -> bool {
+    let busy = APP.with(|a| {
+        let app = a.try_borrow();
+        app.is_ok_and(|a| a.as_ref().is_some_and(|a| a.stage.motion.busy()))
+    });
+    busy && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
+}
+/// Waits for the screen to refresh, instead of a timer that drifts from it.
+unsafe fn next_frame() {
+    #[cfg(test)]
+    FRAMES.with(|f| f.borrow_mut().push(std::time::Instant::now()));
+    if DwmFlush() != 0 {
+        Sleep(10);
+    }
+}
+#[cfg(test)]
+thread_local! {static FRAMES: RefCell<Vec<std::time::Instant>> = RefCell::default();}
+/// Runs until the application quits.
+unsafe fn message_loop(hwnd: HWND) {
+    let mut msg: MSG = zeroed();
+    loop {
+        if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+            // With no visible part there is nothing to update: just wait.
+            let show = animating(hwnd) && {
+                InvalidateRect(hwnd, null(), 0);
+                GetUpdateRect(hwnd, null_mut(), 0) != 0
+            };
+            if show {
+                UpdateWindow(hwnd);
+                next_frame();
+            } else {
+                WaitMessage();
+            }
+            continue;
+        }
+        if msg.message == WM_QUIT {
+            break;
+        }
+        if msg.hwnd != hwnd
+            && msg.message == WM_KEYDOWN
+            && (msg.wParam == 27 || msg.wParam == 13 && GetKeyState(VK_CONTROL as _) < 0)
+        {
+            PostMessageW(hwnd, WM_KEYDOWN, msg.wParam, 0);
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+        // Moving the mouse also paints: one frame per screen refresh is enough.
+        if msg.message == WM_PAINT && msg.hwnd == hwnd && animating(hwnd) {
+            next_frame();
+        }
+    }
+}
 fn main() {
     unsafe {
         SetProcessDPIAware();
@@ -1257,18 +1407,7 @@ fn main() {
         app.settings();
         APP.with(|a| *a.borrow_mut() = Some(app));
         InvalidateRect(hwnd, null(), 0);
-        let mut msg = zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.hwnd != hwnd
-                && msg.message == WM_KEYDOWN
-                && (msg.wParam == 27 || msg.wParam == 13 && GetKeyState(VK_CONTROL as _) < 0)
-            {
-                PostMessageW(hwnd, WM_KEYDOWN, msg.wParam, 0);
-                continue;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        message_loop(hwnd);
         APP.with(|a| {
             if let Some(mut app) = a.borrow_mut().take() {
                 if let Some(job) = app.studio.running.take() {

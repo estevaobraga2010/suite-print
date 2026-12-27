@@ -93,6 +93,15 @@ impl Surface {
         GdiFlush();
         std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize)
     }
+    /// Mixes black over everything; `alpha` from 0 to 255.
+    pub unsafe fn dim(&mut self, alpha: u8) {
+        let keep = 256 - (alpha as u32 * 256 + 127) / 255;
+        for p in self.pixels() {
+            let rb = (*p & 0x00ff_00ff) * keep >> 8 & 0x00ff_00ff;
+            let g = (*p & 0x0000_ff00) * keep >> 8 & 0x0000_ff00;
+            *p = rb | g;
+        }
+    }
     pub unsafe fn black(&mut self) -> bool {
         let m = ((self.w * self.h / 10000) as usize).max(1);
         self.pixels()
@@ -253,13 +262,106 @@ pub unsafe fn fill(dc: HDC, r: R, c: u32) {
     FillRect(dc, &r.win(), b);
     DeleteObject(b);
 }
+/// Copies `r` from `dc`, to be used later as a layer or as what is under it.
+pub unsafe fn grab(dc: HDC, r: R) -> Option<Surface> {
+    let s = Surface::new(r.2, r.3)?;
+    BitBlt(s.dc, 0, 0, r.2, r.3, dc, r.0, r.1, SRCCOPY);
+    Some(s)
+}
+/// How a layer is placed for one frame. `origin` is the fixed point of the
+/// scale, as a fraction of the layer.
+#[derive(Clone, Copy)]
+pub struct Pose {
+    pub scale: f32,
+    pub origin: (f32, f32),
+    pub shift: (f32, f32),
+    pub alpha: f32,
+}
+/// Moves each colour of `a` towards `b`; `t` goes from 0 to 256.
+#[inline(always)]
+fn blend(a: u32, b: u32, t: u32) -> u32 {
+    const M: u32 = 0x00ff_00ff;
+    let n = 256 - t;
+    let rb = ((a & M) * n + (b & M) * t) >> 8 & M;
+    let ag = ((a >> 8 & M) * n + (b >> 8 & M) * t) & !M;
+    rb | ag
+}
+/// Draws `layer` over `under`, scaled, moved and faded like a CSS transform.
+/// Working on finished pixels keeps text steady instead of re-hinting it, and
+/// doing it here is several times faster than GDI+.
+/// A `radius` above zero cuts the corners.
+pub unsafe fn compose(dc: HDC, r: R, layer: &Surface, under: &Surface, pose: Pose, radius: i32) {
+    let mx = pose.shift.0.abs().ceil() as i32;
+    let my = pose.shift.1.abs().ceil() as i32;
+    let all = R(r.0 - mx, r.1 - my, r.2 + mx * 2, r.3 + my * 2);
+    let Some(mut out) = grab(dc, all) else { return };
+    under.draw(out.dc, R(mx, my, r.2, r.3));
+    GdiFlush();
+    let src = std::slice::from_raw_parts(layer.bits, (layer.w * layer.h) as usize);
+    let (w, h) = (r.2 as f32 * pose.scale, r.3 as f32 * pose.scale);
+    let x = mx as f32 + (r.2 as f32 - w) * pose.origin.0 + pose.shift.0;
+    let y = my as f32 + (r.3 as f32 - h) * pose.origin.1 + pose.shift.1;
+    // Source pixels, weight (0..256) and coverage of each output row or column.
+    let axis = |len: i32, from: f32, size: f32, src: i32| -> Vec<(usize, usize, u32, f32)> {
+        (0..len)
+            .map(|i| {
+                let at = i as f32;
+                let cover = ((at + 1.).min(from + size) - at.max(from)).clamp(0., 1.);
+                let v = ((at + 0.5 - from) / pose.scale - 0.5).clamp(0., (src - 1) as f32);
+                let low = v as i32;
+                (low as usize, (low + 1).min(src - 1) as usize, ((v - low as f32) * 256.) as u32, cover)
+            })
+            .collect()
+    };
+    let columns = axis(all.2, x, w, layer.w);
+    let rows = axis(all.3, y, h, layer.h);
+    let alpha = pose.alpha.clamp(0., 1.) * 256.;
+    let (rad, stride) = (radius as f32, layer.w as usize);
+    let width = all.2 as usize;
+    for (j, (line, row)) in out.pixels().chunks_exact_mut(width).zip(&rows).enumerate() {
+        if row.3 <= 0. {
+            continue;
+        }
+        let top = &src[row.0 * stride..][..stride];
+        let low = &src[row.1 * stride..][..stride];
+        let cy = j as f32 + 0.5 - y;
+        let dy = (rad - cy).max(cy - (h - rad)).max(0.);
+        for (i, (p, col)) in line.iter_mut().zip(&columns).enumerate() {
+            let mut cover = row.3 * col.3;
+            if dy > 0. {
+                let cx = i as f32 + 0.5 - x;
+                let dx = (rad - cx).max(cx - (w - rad));
+                if dx > 0. {
+                    cover *= (rad - dx.hypot(dy) + 0.5).clamp(0., 1.);
+                }
+            }
+            let t = (cover * alpha) as u32;
+            if t > 0 {
+                let a = blend(top[col.0], top[col.1], col.2);
+                let b = blend(low[col.0], low[col.1], col.2);
+                *p = blend(*p, blend(a, b, row.2), t);
+            }
+        }
+    }
+    out.draw(dc, all);
+}
 pub unsafe fn round_argb(dc: HDC, r: R, radius: i32, fill_argb: u32, edge_argb: u32) {
-    if r.2 <= 0 || r.3 <= 0 {
+    let f = (r.0 as f32, r.1 as f32, r.2 as f32, r.3 as f32);
+    round_f(dc, f, radius as f32, fill_argb, edge_argb)
+}
+/// Rounded rectangle at fractional coordinates, so moving parts glide.
+pub unsafe fn round_f(
+    dc: HDC,
+    r: (f32, f32, f32, f32),
+    radius: f32,
+    fill_argb: u32,
+    edge_argb: u32,
+) {
+    if r.2 <= 0.0 || r.3 <= 0.0 || (fill_argb | edge_argb) >> 24 == 0 {
         return;
     }
     let mut g = null_mut();
     if gp::GdipCreateFromHDC(dc, &mut g) != 0 {
-        fill(dc, r, fill_argb & 0x00ff_ffff);
         return;
     }
     gp::GdipSetSmoothingMode(g, 4);
@@ -269,18 +371,18 @@ pub unsafe fn round_argb(dc: HDC, r: R, radius: i32, fill_argb: u32, edge_argb: 
         let has_edge = edge_argb >> 24 != 0;
         let x = r.0;
         let y = r.1;
-        let w = if has_edge { (r.2 - 1).max(1) } else { r.2 };
-        let h = if has_edge { (r.3 - 1).max(1) } else { r.3 };
-        let d = (radius * 2).clamp(0, w.min(h));
-        if d >= 2 {
-            gp::GdipAddPathArcI(p, x, y, d, d, 180.0, 90.0);
-            gp::GdipAddPathArcI(p, x + w - d, y, d, d, 270.0, 90.0);
-            gp::GdipAddPathArcI(p, x + w - d, y + h - d, d, d, 0.0, 90.0);
-            gp::GdipAddPathArcI(p, x, y + h - d, d, d, 90.0, 90.0);
+        let w = if has_edge { (r.2 - 1.0).max(1.0) } else { r.2 };
+        let h = if has_edge { (r.3 - 1.0).max(1.0) } else { r.3 };
+        let d = (radius * 2.0).max(0.0).min(w.min(h));
+        if d >= 2.0 {
+            gp::GdipAddPathArc(p, x, y, d, d, 180.0, 90.0);
+            gp::GdipAddPathArc(p, x + w - d, y, d, d, 270.0, 90.0);
+            gp::GdipAddPathArc(p, x + w - d, y + h - d, d, d, 0.0, 90.0);
+            gp::GdipAddPathArc(p, x, y + h - d, d, d, 90.0, 90.0);
         } else {
-            gp::GdipAddPathLineI(p, x, y, x + w, y);
-            gp::GdipAddPathLineI(p, x + w, y, x + w, y + h);
-            gp::GdipAddPathLineI(p, x + w, y + h, x, y + h);
+            gp::GdipAddPathLine(p, x, y, x + w, y);
+            gp::GdipAddPathLine(p, x + w, y, x + w, y + h);
+            gp::GdipAddPathLine(p, x + w, y + h, x, y + h);
         }
         gp::GdipClosePathFigure(p);
         if fill_argb >> 24 != 0 {
@@ -301,19 +403,32 @@ pub unsafe fn round_argb(dc: HDC, r: R, radius: i32, fill_argb: u32, edge_argb: 
     }
     gp::GdipDeleteGraphics(g);
 }
-pub unsafe fn replay_icon(dc: HDC, cx: f32, cy: f32, radius: f32, ink: u32, stroke: f32) {
+/// An ink without alpha is opaque.
+fn opaque(ink: u32) -> u32 {
+    if ink >> 24 == 0 {
+        0xff00_0000 | ink
+    } else {
+        ink
+    }
+}
+pub unsafe fn replay_icon(dc: HDC, cx: f32, cy: f32, radius: f32, ink: u32, stroke: f32, turn: f32) {
     let mut g = null_mut();
     if gp::GdipCreateFromHDC(dc, &mut g) != 0 {
         return;
     }
     gp::GdipSetSmoothingMode(g, 4);
     gp::GdipSetPixelOffsetMode(g, 4);
+    if turn != 0.0 {
+        gp::GdipTranslateWorldTransform(g, cx, cy, 0);
+        gp::GdipRotateWorldTransform(g, turn, 0);
+        gp::GdipTranslateWorldTransform(g, -cx, -cy, 0);
+    }
     // Exact Lucide "history" (replay) geometry normalized to a 24x24 grid centered at (12,12).
     let s = radius / 9.0;
     let ox = cx - 12.0 * s;
     let oy = cy - 12.0 * s;
     let mut pen = null_mut();
-    if gp::GdipCreatePen1(0xff00_0000 | ink, stroke, 2, &mut pen) == 0 {
+    if gp::GdipCreatePen1(opaque(ink), stroke, 2, &mut pen) == 0 {
         gp::GdipSetPenStartCap(pen, 2); // round cap
         gp::GdipSetPenEndCap(pen, 2);
         gp::GdipSetPenLineJoin(pen, 2); // round join
@@ -360,24 +475,48 @@ pub unsafe fn load_fonts() {
 }
 /// Set by the painter: Japanese and Chinese share characters but not fonts.
 pub static JAPANESE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Face(i32, bool, u8);
+impl Face {
+    fn of(size: i32, bold: bool, s: &str) -> Self {
+        // Inter has no Chinese or Japanese glyphs and GDI would fall back to an
+        // old bitmap font, so name the Windows interface fonts explicitly.
+        let script = if s.chars().any(|c| c >= '\u{2e80}') {
+            1 + JAPANESE.load(std::sync::atomic::Ordering::Relaxed) as u8
+        } else {
+            0
+        };
+        Face(size, bold, script)
+    }
+    unsafe fn create(self) -> HFONT {
+        let (mut name, mut weight, _) = INTER[self.1 as usize];
+        if self.2 > 0 {
+            name = ["Microsoft YaHei UI", "Yu Gothic UI"][self.2 as usize - 1];
+            weight = 700;
+        }
+        CreateFontW(
+            -self.0, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(name).as_ptr(),
+        )
+    }
+}
+#[derive(Default)]
+struct Fonts {
+    faces: HashMap<Face, HFONT>,
+    widths: HashMap<(Face, String), i32>,
+}
+// Creating a font per label was the largest cost of a frame. The cached fonts
+// live as long as the process.
+thread_local! {static FONTS: RefCell<Fonts> = RefCell::default();}
+unsafe fn cached(face: Face) -> HFONT {
+    FONTS.with(|f| *f.borrow_mut().faces.entry(face).or_insert_with(|| face.create()))
+}
 /// Interface font for `s`. The caller deletes it.
 pub unsafe fn ui_font(size: i32, bold: bool, s: &str) -> HFONT {
-    let (mut name, mut weight, _) = INTER[bold as usize];
-    // Inter has no Chinese or Japanese glyphs and GDI would fall back to an
-    // old bitmap font, so name the Windows interface fonts explicitly.
-    if s.chars().any(|c| c >= '\u{2e80}') {
-        let japanese = JAPANESE.load(std::sync::atomic::Ordering::Relaxed);
-        name = if japanese { "Yu Gothic UI" } else { "Microsoft YaHei UI" };
-        weight = 700;
-    }
-    CreateFontW(
-        -size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(name).as_ptr(),
-    )
+    Face::of(size, bold, s).create()
 }
 /// Draws wrapped text and returns the height it needs.
 pub unsafe fn wrap_label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32) -> i32 {
-    let font = ui_font(size, bold, s);
-    let old = SelectObject(dc, font);
+    let old = SelectObject(dc, cached(Face::of(size, bold, s)));
     SetTextColor(dc, bgr(c));
     SetBkMode(dc, TRANSPARENT as _);
     let format = DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX;
@@ -386,7 +525,6 @@ pub unsafe fn wrap_label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32) 
     DrawTextW(dc, text.as_ptr(), -1, &mut need, format | DT_CALCRECT);
     DrawTextW(dc, text.as_ptr(), -1, &mut r.win(), format);
     SelectObject(dc, old);
-    DeleteObject(font);
     need.bottom - need.top
 }
 /// Outline of a rectangle rotated around its centre.
@@ -462,7 +600,7 @@ pub unsafe fn glyph(dc: HDC, x: f32, y: f32, size: f32, shapes: &[Shape], ink: u
     gp::GdipSetSmoothingMode(g, 4);
     gp::GdipSetPixelOffsetMode(g, 4);
     let k = size / 24.0;
-    let argb = 0xff00_0000 | ink;
+    let argb = opaque(ink);
     let map = |pts: &[(f32, f32)]| -> Vec<gp::PointF> {
         pts.iter()
             .map(|p| gp::PointF { X: x + p.0 * k, Y: y + p.1 * k })
@@ -509,21 +647,31 @@ pub unsafe fn glyph(dc: HDC, x: f32, y: f32, size: f32, shapes: &[Shape], ink: u
     gp::GdipDeleteGraphics(g);
 }
 pub unsafe fn text_width(dc: HDC, s: &str, size: i32, bold: bool) -> i32 {
-    let font = ui_font(size, bold, s);
-    let old = SelectObject(dc, font);
+    let face = Face::of(size, bold, s);
+    let key = (face, s.to_string());
+    if let Some(w) = FONTS.with(|f| f.borrow().widths.get(&key).copied()) {
+        return w;
+    }
+    let old = SelectObject(dc, cached(face));
     let text = wide(s);
     let mut out: SIZE = zeroed();
     GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut out);
     SelectObject(dc, old);
-    DeleteObject(font);
+    FONTS.with(|f| {
+        let widths = &mut f.borrow_mut().widths;
+        // Readouts change all the time; do not collect them forever.
+        if widths.len() > 1000 {
+            widths.clear();
+        }
+        widths.insert(key, out.cx);
+    });
     out.cx
 }
 pub unsafe fn label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, center: bool) {
     label_at(dc, r, s, size, bold, c, if center { DT_CENTER } else { 0 })
 }
 pub unsafe fn label_at(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, align: u32) {
-    let font = ui_font(size, bold, s);
-    let old = SelectObject(dc, font);
+    let old = SelectObject(dc, cached(Face::of(size, bold, s)));
     SetTextColor(dc, bgr(c));
     SetBkMode(dc, TRANSPARENT as _);
     DrawTextW(
@@ -538,7 +686,6 @@ pub unsafe fn label_at(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, al
             | align,
     );
     SelectObject(dc, old);
-    DeleteObject(font);
 }
 pub unsafe fn path(dc: HDC, pts: &[P], ink: u32, width: i32, style: usize) {
     if pts.is_empty() {

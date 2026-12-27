@@ -134,6 +134,13 @@ pub struct Doc {
     text_moved: bool,
     pub zoom: f64,
     pub pan: P,
+    /// Changes whenever `composed` does. Never repeats, not even across documents.
+    pub rev: usize,
+}
+fn next_rev() -> usize {
+    use std::sync::atomic::*;
+    static REV: AtomicUsize = AtomicUsize::new(1);
+    REV.fetch_add(1, Ordering::Relaxed)
 }
 impl Doc {
     pub unsafe fn new(s: Surface) -> Option<Self> {
@@ -161,6 +168,7 @@ impl Doc {
             text_moved: false,
             zoom: 1.,
             pan: (0, 0),
+            rev: next_rev(),
         })
     }
     pub fn view(&self, area: R) -> R {
@@ -249,6 +257,7 @@ impl Doc {
         }
     }
     pub unsafe fn render(&mut self) {
+        self.rev = next_rev();
         let dc = self.composed.dc;
         self.base.draw(dc, R(0, 0, self.base.w, self.base.h));
         for l in &mut self.layers {
