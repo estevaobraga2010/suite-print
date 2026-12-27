@@ -212,8 +212,8 @@ unsafe fn set_tray(hwnd: HWND, op: u32, msg: &str, tip: &str, rec: bool, replay:
                     mem,
                     R(w / 2, 0, w / 2, w / 2),
                     w / 2,
-                    if rec { 0xff4b50 } else { 0x66ffbb },
-                    0x122128,
+                    if rec { 0xff2d46 } else { 0x00e676 },
+                    0x000000,
                 );
                 SelectObject(mem, old);
                 DeleteDC(mem);

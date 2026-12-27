@@ -248,18 +248,19 @@ class Setup : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using(var line=new SolidBrush(Color.FromArgb(50,73,83)))
-            e.Graphics.FillRectangle(line,0,0,ClientSize.Width,5);
-        using(var active=new SolidBrush(mint))
-            e.Graphics.FillRectangle(active,0,0,ClientSize.Width*(page+1)/4,5);
+        using(var line=new SolidBrush(Color.FromArgb(42,42,48)))
+            e.Graphics.FillRectangle(line,0,0,ClientSize.Width,8);
+        using(var active=new SolidBrush(accent))
+            e.Graphics.FillRectangle(active,0,0,ClientSize.Width*(page+1)/4,8);
     }
     readonly Label title=new Label(), info=new Label(), note=new Label(), step=new Label();
-    readonly ComboBox languages=new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList };
+    readonly ComboBox languages=new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList, FlatStyle=FlatStyle.Flat };
     readonly TextBox terms=new TextBox { Multiline=true, ReadOnly=true, ScrollBars=ScrollBars.Vertical };
     readonly TextBox folder=new TextBox();
     readonly CheckBox accept=new CheckBox(), shortcut=new CheckBox(), launch=new CheckBox();
     readonly Button back=new Button(), next=new Button(), cancel=new Button(), browse=new Button();
-    static readonly Color mint=Color.FromArgb(119,235,201), dark=Color.FromArgb(19,32,40);
+    // Same palette as src/ui.rs.
+    static readonly Color accent=Color.FromArgb(43,101,255), black=Color.Black;
     void Place(Control item,int x,int y,int w,int h)
     {
         item.SetBounds(x,y,w,h);
@@ -269,29 +270,37 @@ class Setup : Form
             var button=(Button)item;
             button.FlatStyle=FlatStyle.Flat;
             button.FlatAppearance.BorderSize=0;
-            button.BackColor=item==next?mint:Color.FromArgb(47,66,76);
-            button.ForeColor=item==next?dark:Color.White;
-            button.FlatAppearance.MouseOverBackColor=item==next?Color.FromArgb(146,245,218):Color.FromArgb(63,84,95);
+            button.BackColor=item==next?accent:Color.FromArgb(42,42,48);
+            button.ForeColor=Color.White;
+            button.FlatAppearance.MouseOverBackColor=item==next?Color.FromArgb(74,125,255):Color.FromArgb(59,59,68);
             button.Cursor=Cursors.Hand;
         }
-        if(item is TextBox || item is ComboBox) { item.BackColor=Color.FromArgb(34,49,59); item.ForeColor=Color.WhiteSmoke; }
+        if(item is TextBox || item is ComboBox) { item.BackColor=Color.FromArgb(29,29,34); item.ForeColor=Color.White; }
         if(item is Label) { ((Label)item).UseMnemonic=false; ((Label)item).AutoEllipsis=true; }
+    }
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // Dark title bar. Older Windows versions ignore the attribute.
+        int on=1;
+        DwmSetWindowAttribute(Handle,20,ref on,4);
     }
     internal Setup()
     {
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); SuspendLayout();
         AutoScaleMode=AutoScaleMode.Dpi;
         AutoScaleDimensions=new SizeF(96,96);
-        Font=new Font("Segoe UI",10);
-        BackColor=dark;
-        ForeColor=Color.WhiteSmoke;
+        Font=new Font("Segoe UI Semibold",10.5f);
+        BackColor=black;
+        ForeColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedDialog;
         MaximizeBox=false;
         StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(650,482);
-        Place(new Label {Text="Suite Print   2.1.2     /     Estevão Braga",ForeColor=mint},28,22,500,27);
+        Place(new Label {Text="Suite Print 2.1.2, por Estevão Braga",ForeColor=Color.FromArgb(156,156,166)},28,22,500,27);
         Place(step,565,22,75,27);
-        title.Font=new Font("Segoe UI Semibold",16);
+        title.Font=new Font("Segoe UI",20,FontStyle.Bold);
         Place(title,26,61,600,45);
         Place(info,28,120,590,54);
         Place(languages,30,182,370,34);
@@ -303,7 +312,7 @@ class Setup : Form
         Place(browse,490,171,130,38);
         Place(shortcut,30,227,590,44);
         Place(note,28,283,590,100);
-        note.ForeColor=Color.FromArgb(188,209,214);
+        note.ForeColor=Color.FromArgb(214,214,220);
         Place(launch,30,195,590,50);
         Place(cancel,30,414,125,40);
         Place(back,348,414,125,40);

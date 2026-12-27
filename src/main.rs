@@ -39,9 +39,55 @@ enum Mode {
     Editor,
 }
 const ANIM_TIMER: usize = 49;
+const HELP_BASE: usize = 800;
+const HELP_LAST: usize = 809;
 const DIALOG_OK: usize = 900;
 const DIALOG_CANCEL: usize = 901;
 const MENU_ITEM: usize = 1000;
+fn help_info(idx: usize) -> (&'static str, &'static str) {
+    match idx {
+        0 => (
+            "Resolução",
+            "Tamanho da imagem do vídeo.\n1080p é o padrão mais equilibrado. 2K e 4K deixam a imagem mais nítida, mas ocupam mais espaço e exigem mais do PC.",
+        ),
+        1 => (
+            "Quadros por segundo (FPS)",
+            "Define a fluidez do vídeo.\n60 FPS deixa movimentos rápidos (como jogos de tiro) bem mais suaves. 30 FPS gera arquivos menores e é mais leve.",
+        ),
+        2 => (
+            "Bitrate (qualidade)",
+            "É a quantidade de dados gravada a cada segundo.\nQuanto maior o número (ex.: 18 ou 24 Mb/s), mais nítido fica o vídeo em cenas com muito movimento — porém o arquivo fica maior.",
+        ),
+        3 => (
+            "Formato do vídeo (codec)",
+            "H.264 funciona em praticamente qualquer site, Discord ou reprodutor.\nHEVC (H.265) mantém a mesma nitidez ocupando bem menos espaço no disco.",
+        ),
+        4 => (
+            "Modo de taxa (VBR / CBR)",
+            "VBR (recomendado) ajusta a qualidade sozinho conforme a cena, parecido com o ShadowPlay.\nCBR mantém sempre a mesma taxa fixa do início ao fim.",
+        ),
+        5 => (
+            "Fonte de áudio",
+            "Desktop inteiro grava todo o som que sai no PC (jogo, Discord, música).\nSó o jogo isola apenas o áudio do aplicativo escolhido.",
+        ),
+        6 => (
+            "Duração do replay",
+            "Quantos segundos ficam guardados na memória enquanto o Replay está ligado.\nAo apertar o atalho de Clipe, esse trecho é salvo em MP4 na hora.",
+        ),
+        7 => (
+            "Atalho de captura",
+            "Combinação de teclas global para tirar print da tela de qualquer janela ou jogo, mesmo com o Suite Print minimizado na bandeja.",
+        ),
+        8 => (
+            "Temporizador",
+            "Espera alguns segundos antes de tirar o print.\nÚtil quando você precisa abrir um menu ou posicionar o mouse antes da captura.",
+        ),
+        _ => (
+            "Salvar direto em tela cheia",
+            "Quando ligado, o print em jogos em tela cheia é salvo direto na pasta de Capturas sem abrir o editor — evitando minimizar o jogo.",
+        ),
+    }
+}
 pub struct Popup {
     pub target: usize,
     pub items: Vec<(usize, String)>,
@@ -62,7 +108,7 @@ pub struct Dialog {
     pub cancel: Option<String>,
     pub kind: DialogKind,
 }
-const SWATCHES: [u32; 6] = [0xff515f, 0xffbd43, 0x77ebc9, 0x65baff, 0xba92ff, 0xffffff];
+const SWATCHES: [u32; 6] = [0xff2d46, 0xffc21a, 0x00e676, 0x2b65ff, 0x000000, 0xffffff];
 struct App {
     studio: Studio,
     back: Option<Surface>,
@@ -190,9 +236,9 @@ impl App {
     fn area(&self) -> R {
         R(
             12,
-            self.unit(118) + 12,
+            self.unit(ui::ED_TOP) + 12,
             (self.size.0 - 24).max(1),
-            (self.size.1 - self.unit(155) - 24).max(1),
+            (self.size.1 - self.unit(ui::ED_TOP + ui::ED_BOTTOM) - 24).max(1),
         )
     }
     fn selection(&self) -> R {
@@ -251,8 +297,8 @@ impl App {
         let mut bounds = b;
         let dpi = GetDpiForSystem() as f64 / 96.;
         self.scale = dpi
-            .min((b.2 - 36) as f64 / if editing { 900. } else { 994. })
-            .min((b.3 - 88) as f64 / if editing { 500. } else { 660. })
+            .min((b.2 - 36) as f64 / if editing { 900. } else { ui::W as f64 })
+            .min((b.3 - 88) as f64 / if editing { 500. } else { ui::H as f64 })
             .max(0.5);
         if !selecting {
             let mut mi: MONITORINFO = zeroed();
@@ -265,7 +311,7 @@ impl App {
                     self.unit(790).min(work.3 - 88),
                 )
             } else {
-                (self.unit(994), self.unit(660))
+                (self.unit(ui::W), self.unit(ui::H))
             };
             let mut rc = R(0, 0, cw, ch).win();
             AdjustWindowRectEx(&mut rc, style, 0, 0);
@@ -280,7 +326,7 @@ impl App {
         SetWindowTextW(
             hwnd,
             wide(&if editing {
-                format!("Suite Print   /   {}", self.cfg.s(18))
+                format!("{} - Suite Print", self.cfg.s(18))
             } else {
                 "Suite Print".into()
             })
@@ -580,12 +626,11 @@ impl App {
         let value = d.selected.map_or("", |i| d.layers[i].caption.as_str());
         self.text_at = p;
         self.input = CreateWindowExW(
-            WS_EX_CLIENTEDGE,
+            0,
             wide("EDIT").as_ptr(),
             wide(value).as_ptr(),
             WS_CHILD
                 | WS_VISIBLE
-                | WS_VSCROLL
                 | ES_MULTILINE as u32
                 | ES_AUTOVSCROLL as u32
                 | ES_WANTRETURN as u32,
@@ -598,22 +643,7 @@ impl App {
             GetModuleHandleW(null()),
             null(),
         );
-        self.input_font = CreateFontW(
-            -self.unit(18),
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            wide("Segoe UI").as_ptr(),
-        );
+        self.input_font = ui_font(self.unit(18), false, &format!("{value}{}", self.cfg.s(4)));
         SendMessageW(self.input, WM_SETFONT, self.input_font as usize, 1);
         self.measure();
         SetFocus(self.input);
@@ -652,6 +682,19 @@ impl App {
         let mut pt = zeroed();
         GetCursorPos(&mut pt);
         let p = (pt.x, pt.y);
+        if (HELP_BASE..=HELP_LAST).contains(&id) {
+            let (title, body) = help_info(id - HELP_BASE);
+            self.close_popup();
+            self.dialog = Some(Dialog {
+                title: title.into(),
+                body: body.into(),
+                confirm: "Entendi".into(),
+                cancel: None,
+                kind: DialogKind::Info,
+            });
+            self.redraw();
+            return;
+        }
         if id == DIALOG_OK {
             self.confirm_dialog();
             return;
@@ -1123,6 +1166,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
     if msg == WM_ERASEBKGND {
         return 1;
     }
+    if msg == WM_CTLCOLOREDIT {
+        let dc = w as HDC;
+        SetTextColor(dc, bgr(ui::FG));
+        SetBkColor(dc, bgr(ui::WELL));
+        SetDCBrushColor(dc, bgr(ui::WELL));
+        return GetStockObject(DC_BRUSH) as isize;
+    }
     let result = APP.with(|cell| {
         cell.try_borrow_mut()
             .ok()
@@ -1148,6 +1198,7 @@ fn main() {
         if gp::GdiplusStartup(&mut token, &init, null_mut()) != 0 {
             return;
         }
+        load_fonts();
         let class = wide("SuitePrint.Native.2");
         let event = CreateEventW(
             null(),
@@ -1188,8 +1239,8 @@ fn main() {
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            994,
-            660,
+            ui::W,
+            ui::H,
             null_mut(),
             null_mut(),
             instance,
@@ -1199,6 +1250,8 @@ fn main() {
             return;
         }
         DwmSetWindowAttribute(hwnd, 20, (&1i32 as *const i32).cast(), 4);
+        // Black title bar. Windows 10 ignores this attribute.
+        DwmSetWindowAttribute(hwnd, 35, (&0i32 as *const i32).cast(), 4);
         let mut app = App::new(hwnd);
         tray(hwnd, NIM_ADD, "");
         app.settings();

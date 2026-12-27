@@ -240,7 +240,7 @@ impl App {
                         self.studio.hot.draft = None;
                         self.studio.bad = false;
                         self.studio.note = format!(
-                            "{}   ·   {}{}",
+                            "{}: {}{}",
                             names(index, self.cfg.lang),
                             self.cfg.s(10),
                             b.text()

@@ -162,11 +162,11 @@ fn label(i: usize, lang: usize) -> &'static str {
             "使用できません",
         ],
         [
-            "Display 1  ·  Full frame, stretched to 16:9",
-            "Tela 1  ·  Imagem esticada para preencher 16:9",
-            "Экран 1  ·  Растянуть до 16:9",
-            "屏幕 1  ·  拉伸至 16:9",
-            "画面 1  ·  16:9 に拡大",
+            "Display 1, stretched to fill 16:9",
+            "Tela 1, esticada para preencher 16:9",
+            "Экран 1, растянуть до 16:9",
+            "屏幕 1，拉伸至 16:9",
+            "画面 1、16:9 に拡大",
         ],
         [
             "Select game",
@@ -501,10 +501,10 @@ impl Studio {
         match id {
             SIZE => Some((
                 [
-                    (720, "720p   ·   1280×720"),
-                    (1080, "1080p   ·   1920×1080"),
-                    (1440, "2K   ·   2560×1440"),
-                    (2160, "4K   ·   3840×2160"),
+                    (720, "720p   1280 × 720"),
+                    (1080, "1080p   1920 × 1080"),
+                    (1440, "2K   2560 × 1440"),
+                    (2160, "4K   3840 × 2160"),
                 ]
                 .into_iter()
                 .map(|(n, s)| (n, s.to_string()))
@@ -536,7 +536,7 @@ impl Studio {
                 candidates.sort_by(|a, b| a.1.cmp(&b.1));
                 let mut items = vec![(1, self.s(11).to_string())];
                 for (pid, name) in candidates.iter().take(52) {
-                    items.push((*pid as usize, format!("{name}   ·   {pid}")));
+                    items.push((*pid as usize, format!("{name}   {pid}")));
                 }
                 Some((items, self.target.as_ref().map_or(1, |t| t.0 as usize)))
             }

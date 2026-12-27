@@ -1,29 +1,98 @@
 use super::*;
 
-// Neutral obsidian-graphite palette with restrained emerald accent.
-const BG: u32 = 0x0c0f14;
-const CARD: u32 = 0x141922;
-const CARD_LIVE: u32 = 0x1d1519;
-const CARD_REPLAY: u32 = 0x13201e;
-const SURFACE: u32 = 0x1c2330;
-const SURFACE_HOVER: u32 = 0x252e3f;
-const WELL: u32 = 0x0e1218;
-const EDGE: u32 = 0x18ffffff;
-const EDGE_HOVER: u32 = 0x30ffffff;
-const DIVIDER: u32 = 0x1e2532;
-const FG: u32 = 0xf2f5f9;
-const SOFT: u32 = 0x8e99ab;
-const MUTED: u32 = 0x626e82;
-const ACCENT: u32 = 0x34d399;
-const ACCENT_HOVER: u32 = 0x5eead4;
-const ACCENT_SOFT: u32 = 0x142b26;
-const ACCENT_EDGE: u32 = 0x5934d399;
-const DARK: u32 = 0x062119;
-const REC_INK: u32 = 0xf87171;
-const REC_SOFT: u32 = 0x2e181b;
-const REC_EDGE: u32 = 0x66f87171;
-const CLIP_INK: u32 = 0x60a5fa;
-const WARN: u32 = 0xfbbf24;
+// Logical window size of the home screen and height of the editor bars.
+pub const W: i32 = 1140;
+pub const H: i32 = 812;
+pub const ED_TOP: i32 = 64;
+pub const ED_BOTTOM: i32 = 88;
+
+// Pure black with filled panels. Each function owns one vivid colour:
+// blue = capture and selection, red = recording, green = replay,
+// amber = clip and warnings. Text on red, green and amber is black.
+const BG: u32 = 0x000000;
+const PANEL: u32 = 0x131316;
+const TILE: u32 = 0x1d1d22;
+pub const WELL: u32 = 0x000000;
+const CONTROL: u32 = 0x2a2a30;
+const CONTROL_HOVER: u32 = 0x3b3b44;
+const LINE: u32 = 0x26262b;
+const EDGE: u32 = 0xff3b3b44;
+pub const FG: u32 = 0xffffff;
+const SOFT: u32 = 0xd6d6dc;
+const MUTED: u32 = 0x9c9ca6;
+const FAINT: u32 = 0x5e5e68;
+const INK: u32 = 0x000000;
+const ACCENT: u32 = 0x2b65ff;
+const ACCENT_HOVER: u32 = 0x4a7dff;
+const REC_INK: u32 = 0xff2d46;
+const LIVE_INK: u32 = 0x00e676;
+const WARN: u32 = 0xffc21a;
+
+const BODY: i32 = 15;
+const SMALL: i32 = 14;
+const RADIUS: i32 = 10;
+
+// Home screen grid: actions on the left, filled setting panels on the right.
+const GAP: i32 = 20;
+const RX: i32 = GAP;
+const RW: i32 = 352;
+const PX: i32 = RX + RW + GAP;
+const PW: i32 = W - GAP - PX;
+const LX: i32 = PX + 22;
+const LR: i32 = PX + PW - 22;
+const HEAD: i32 = 46;
+const ROW: i32 = 48;
+const CTL: i32 = 36;
+
+const TEXT: &[[&str; 5]] = &[
+    ["Resolution", "Resolução", "Разрешение", "分辨率", "解像度"],
+    ["Frames per second", "Quadros por segundo", "Кадров в секунду", "每秒帧数", "フレームレート"],
+    ["Bitrate", "Bitrate", "Битрейт", "码率", "ビットレート"],
+    ["Format", "Formato", "Формат", "格式", "形式"],
+    ["Rate mode", "Modo de taxa", "Режим битрейта", "码率模式", "レート制御"],
+    ["Application", "Aplicativo", "Приложение", "应用", "アプリ"],
+    ["Audio", "Áudio", "Звук", "音频", "音声"],
+    ["Video", "Vídeo", "Видео", "视频", "動画"],
+    ["Zoom out", "Reduzir", "Уменьшить", "缩小", "縮小"],
+    ["Zoom in", "Ampliar", "Увеличить", "放大", "拡大"],
+    [
+        "Drag to move, corners resize, top handle rotates, Delete removes.",
+        "Arraste para mover, use os cantos para redimensionar e a alça para girar. Delete remove.",
+        "Перетащите; углы меняют размер, верхний маркер вращает, Delete удаляет.",
+        "拖动移动，四角缩放，顶部手柄旋转，Delete 删除。",
+        "ドラッグで移動、角でサイズ変更、上で回転、Delete で削除。",
+    ],
+    ["More colors", "Mais cores", "Другие цвета", "更多颜色", "その他の色"],
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Primary,
+    Normal,
+    Quiet,
+    On,
+    Danger,
+}
+#[derive(Clone, Copy)]
+enum Icon {
+    Capture,
+    Record,
+    Stop,
+    Replay,
+    Clip,
+    Folder,
+    Pen,
+    Arrow,
+    Rect,
+    Text,
+    Image,
+    Undo,
+    Redo,
+    Minus,
+    Plus,
+    Down,
+    Check,
+}
 
 pub struct Ui {
     pub dc: HDC,
@@ -43,632 +112,507 @@ impl Ui {
     unsafe fn text(&self, x: i32, y: i32, w: i32, h: i32, s: &str, size: i32, bold: bool, c: u32) {
         label(self.dc, self.r(x, y, w, h), s, self.u(size), bold, c, false);
     }
-    unsafe fn text_right(
-        &self,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        s: &str,
-        size: i32,
-        bold: bool,
-        c: u32,
-    ) {
-        let rc = self.r(x, y, w, h);
-        let name = if bold {
-            "Segoe UI Semibold"
-        } else {
-            "Segoe UI"
-        };
-        let font = CreateFontW(
-            -self.u(size),
-            0,
-            0,
-            0,
-            if bold { 600 } else { 400 },
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            wide(name).as_ptr(),
-        );
-        let old = SelectObject(self.dc, font);
-        SetTextColor(self.dc, bgr(c));
-        SetBkMode(self.dc, TRANSPARENT as _);
-        DrawTextW(
-            self.dc,
-            wide(s).as_ptr(),
-            -1,
-            &mut rc.win(),
-            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_RIGHT | DT_END_ELLIPSIS,
-        );
-        SelectObject(self.dc, old);
-        DeleteObject(font);
+    unsafe fn text_right(&self, x: i32, y: i32, w: i32, h: i32, s: &str, size: i32, c: u32) {
+        label_at(self.dc, self.r(x, y, w, h), s, self.u(size), false, c, DT_RIGHT);
     }
-    unsafe fn card(&self, x: i32, y: i32, w: i32, h: i32, c: u32, edge: u32) {
-        round_argb(
-            self.dc,
-            self.r(x, y, w, h),
-            self.u(14),
-            0xff00_0000 | c,
-            edge,
-        );
+    /// Width of `s` in logical units, rounded up.
+    unsafe fn width(&self, s: &str, size: i32, bold: bool) -> i32 {
+        (text_width(self.dc, s, self.u(size), bold) as f64 / self.scale).ceil() as i32
     }
-    unsafe fn pill_btn(
-        &mut self,
-        id: usize,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        s: &str,
-        mode: u8,
-        radius: i32,
-    ) {
-        let r = self.r(x, y, w, h);
+    unsafe fn panel(&self, r: R, radius: i32, c: u32) {
+        round_argb(self.dc, r, self.u(radius), 0xff00_0000 | c, 0);
+    }
+    unsafe fn hline(&self, x: i32, y: i32, w: i32) {
+        let r = self.r(x, y, w, 1);
+        fill(self.dc, R(r.0, r.1, r.2, 1), LINE);
+    }
+    /// Dims everything already painted.
+    unsafe fn shade(&self, alpha: u8) {
+        if let Some(s) = Surface::new(1, 1) {
+            fill(s.dc, R(0, 0, 1, 1), 0x000000);
+            let blend = BLENDFUNCTION {
+                BlendOp: 0,
+                BlendFlags: 0,
+                SourceConstantAlpha: alpha,
+                AlphaFormat: 0,
+            };
+            AlphaBlend(self.dc, 0, 0, self.w, self.h, s.dc, 0, 0, 1, 1, blend);
+        }
+    }
+    unsafe fn icon(&self, r: R, icon: Icon, size: i32, ink: u32) {
+        use Shape::*;
+        let px = (size as f64 * self.scale) as f32;
+        let x = r.0 as f32 + (r.2 as f32 - px) / 2.0;
+        let y = r.1 as f32 + (r.3 as f32 - px) / 2.0;
+        let stroke = (2.3 * self.scale).max(1.4) as f32;
+        let draw = |s: &[Shape]| glyph(self.dc, x, y, px, s, ink, stroke);
+        match icon {
+            Icon::Capture => draw(&[
+                Line(&[(4., 9.), (4., 4.), (9., 4.)]),
+                Line(&[(15., 4.), (20., 4.), (20., 9.)]),
+                Line(&[(20., 15.), (20., 20.), (15., 20.)]),
+                Line(&[(9., 20.), (4., 20.), (4., 15.)]),
+            ]),
+            Icon::Record => draw(&[Ring(12., 12., 9.), Dot(12., 12., 4.)]),
+            Icon::Stop => draw(&[Fill(&[(6., 6.), (18., 6.), (18., 18.), (6., 18.)])]),
+            Icon::Replay => replay_icon(
+                self.dc,
+                x + px / 2.0,
+                y + px / 2.0,
+                px * 9.0 / 24.0,
+                ink,
+                stroke,
+            ),
+            Icon::Clip => draw(&[
+                Line(&[(3., 5.), (21., 5.), (21., 19.), (3., 19.), (3., 5.)]),
+                Fill(&[(10., 8.5), (15.5, 12.), (10., 15.5)]),
+            ]),
+            Icon::Folder => draw(&[Line(&[
+                (3., 19.),
+                (3., 5.),
+                (9., 5.),
+                (11.5, 8.),
+                (21., 8.),
+                (21., 19.),
+                (3., 19.),
+            ])]),
+            Icon::Pen => draw(&[
+                Line(&[(4., 20.), (5., 15.5), (16.5, 4.), (20., 7.5), (8.5, 19.), (4., 20.)]),
+                Line(&[(13.5, 7.), (17., 10.5)]),
+            ]),
+            Icon::Arrow => draw(&[
+                Line(&[(5., 19.), (19., 5.)]),
+                Line(&[(9.5, 5.), (19., 5.), (19., 14.5)]),
+            ]),
+            Icon::Rect => draw(&[Line(&[(3., 5.), (21., 5.), (21., 19.), (3., 19.), (3., 5.)])]),
+            Icon::Text => draw(&[
+                Line(&[(5., 8.), (5., 5.), (19., 5.), (19., 8.)]),
+                Line(&[(12., 5.), (12., 19.5)]),
+                Line(&[(9., 19.5), (15., 19.5)]),
+            ]),
+            Icon::Image => draw(&[
+                Line(&[(3., 4.), (21., 4.), (21., 20.), (3., 20.), (3., 4.)]),
+                Ring(8.5, 9., 1.6),
+                Line(&[(3., 18.), (9.5, 13.), (13., 16.), (16.5, 12.), (21., 16.5)]),
+            ]),
+            Icon::Undo | Icon::Redo => {
+                let m = |v: f32| if matches!(icon, Icon::Redo) { 24. - v } else { v };
+                let head = [(m(8.), 5.), (m(4.), 9.), (m(8.), 13.)];
+                let mut tail = vec![(m(4.), 9.), (m(15.), 9.)];
+                for i in 1..=12 {
+                    let a = (-90.0 + i as f32 * 15.0).to_radians();
+                    tail.push((m(15. + 4.75 * a.cos()), 13.75 + 4.75 * a.sin()));
+                }
+                tail.push((m(9.), 18.5));
+                draw(&[Line(&head), Line(&tail)])
+            }
+            Icon::Minus => draw(&[Line(&[(5., 12.), (19., 12.)])]),
+            Icon::Plus => draw(&[
+                Line(&[(5., 12.), (19., 12.)]),
+                Line(&[(12., 5.), (12., 19.)]),
+            ]),
+            Icon::Down => draw(&[Line(&[(5., 9.), (12., 16.), (19., 9.)])]),
+            Icon::Check => draw(&[Line(&[(4., 12.5), (9.5, 18.), (20., 6.5)])]),
+        }
+    }
+    unsafe fn surface_btn(&mut self, id: usize, r: R, look: Look) -> u32 {
         self.hits.push((id, r));
         let hover = r.inside(self.mouse);
-        // 0: neutral surface, 1: active emerald tint, 2: primary emerald solid,
-        // 3: subtle well/value, 4: active recording red tint, 5: ghost button
-        let (bg, edge, fg) = match mode {
-            1 => (
-                0xff00_0000 | if hover { 0x1b3b33 } else { ACCENT_SOFT },
-                ACCENT_EDGE,
-                ACCENT,
-            ),
-            2 => (
-                0xff00_0000 | if hover { ACCENT_HOVER } else { ACCENT },
-                0,
-                DARK,
-            ),
-            3 => (
-                0xff00_0000 | if hover { SURFACE_HOVER } else { WELL },
-                if hover { ACCENT_EDGE } else { EDGE },
-                FG,
-            ),
-            4 => (
-                0xff00_0000 | if hover { 0x3f1e23 } else { REC_SOFT },
-                REC_EDGE,
-                REC_INK,
-            ),
-            5 => (
-                if hover {
-                    0xff00_0000 | SURFACE
-                } else {
-                    0x0000_0000
-                },
-                if hover { EDGE_HOVER } else { EDGE },
-                if hover { FG } else { SOFT },
-            ),
-            _ => (
-                0xff00_0000 | if hover { SURFACE_HOVER } else { SURFACE },
-                if hover { EDGE_HOVER } else { EDGE },
-                FG,
-            ),
+        let (bg, ink) = match look {
+            Look::Primary | Look::On => (Some(if hover { ACCENT_HOVER } else { ACCENT }), FG),
+            Look::Normal => (Some(if hover { CONTROL_HOVER } else { CONTROL }), FG),
+            Look::Quiet => (hover.then_some(CONTROL), if hover { FG } else { SOFT }),
+            Look::Danger => (Some(if hover { 0xf23b54 } else { 0xdc1f38 }), FG),
         };
-        round_argb(self.dc, r, self.u(radius), bg, edge);
-        label(
-            self.dc,
-            r,
-            s,
-            self.u(if h > 40 { 14 } else { 13 }),
-            true,
-            fg,
-            true,
-        );
+        if let Some(c) = bg {
+            self.panel(r, RADIUS, c);
+        }
+        ink
     }
-    unsafe fn btn(&mut self, id: usize, x: i32, y: i32, w: i32, h: i32, s: &str, mode: u8) {
-        self.pill_btn(id, x, y, w, h, s, mode, 9);
+    unsafe fn btn(&mut self, id: usize, x: i32, y: i32, w: i32, h: i32, s: &str, look: Look) {
+        let r = self.r(x, y, w, h);
+        let ink = self.surface_btn(id, r, look);
+        let strong = matches!(look, Look::Primary | Look::Danger);
+        label(self.dc, r, s, self.u(BODY), strong, ink, true);
     }
-    unsafe fn settings(&mut self, a: &App) {
-        let dc = self.dc;
-        let s = |i| a.cfg.s(i);
-        let v = &a.studio;
-        let t = |i| v.s(i);
-
-        // Deep obsidian canvas with a very subtle top ambient glow.
-        fill(dc, R(0, 0, self.w, self.h), BG);
-        let corners = [
-            TRIVERTEX {
-                x: 0,
-                y: 0,
-                Red: 0x1500,
-                Green: 0x1c00,
-                Blue: 0x2600,
-                Alpha: 0,
-            },
-            TRIVERTEX {
-                x: self.w,
-                y: self.u(150),
-                Red: 0x0c00,
-                Green: 0x0f00,
-                Blue: 0x1400,
-                Alpha: 0,
-            },
-        ];
-        let span = GRADIENT_RECT {
-            UpperLeft: 0,
-            LowerRight: 1,
-        };
-        GradientFill(
-            dc,
-            corners.as_ptr(),
-            2,
-            (&span as *const GRADIENT_RECT).cast(),
-            1,
-            GRADIENT_FILL_RECT_V,
-        );
-
-        // Subtle futuristic top hairline accent.
-        round_argb(
-            dc,
-            R(0, 0, self.w, self.u(2).max(1)),
-            0,
-            if v.rec {
-                0xcc00_0000 | REC_INK
-            } else if v.replay {
-                0xaa00_0000 | ACCENT
+    unsafe fn icon_btn(&mut self, id: usize, x: i32, y: i32, w: i32, h: i32, i: Icon, on: bool, live: bool) {
+        let r = self.r(x, y, w, h);
+        let ink = self.surface_btn(id, r, if on { Look::On } else { Look::Quiet });
+        self.icon(r, i, 22, if live { ink } else { FAINT });
+    }
+    /// Right-anchored drop-down: value on the left, chevron on the right.
+    unsafe fn select(&mut self, id: usize, right: i32, y: i32, w: i32, s: &str, ink: u32) {
+        let x = right - w;
+        self.surface_btn(id, self.r(x, y, w, CTL), Look::Normal);
+        self.text(x + 14, y, w - 44, CTL, s, BODY, false, ink);
+        self.icon(self.r(right - 32, y, 20, CTL), Icon::Down, 14, SOFT);
+    }
+    /// Two-way choice. Only the unselected half reacts, because the action toggles.
+    unsafe fn segments(&mut self, id: usize, y: i32, w: i32, names: [&str; 2], sel: usize, ink: u32) {
+        let x = LR - w * 2;
+        self.panel(self.r(x, y, w * 2, CTL), RADIUS, WELL);
+        for (i, name) in names.into_iter().enumerate() {
+            let r = self.r(x + w * i as i32, y, w, CTL);
+            let c = if i == sel {
+                let inner = R(r.0 + self.u(3), r.1 + self.u(3), r.2 - self.u(6), r.3 - self.u(6));
+                // Locked while a session runs: neutral instead of blue.
+                self.panel(inner, RADIUS - 3, if ink == FG { ACCENT } else { CONTROL });
+                ink
             } else {
-                0x4434_d399
-            },
-            0,
-        );
+                self.hits.push((id, r));
+                if r.inside(self.mouse) { FG } else { MUTED }
+            };
+            label(self.dc, r, name, self.u(BODY), false, c, true);
+        }
+    }
+    unsafe fn stepper(&mut self, ids: [usize; 3], x: i32, y: i32, w: i32, s: &str, menu: bool, ink: u32) {
+        self.panel(self.r(x, y, w, CTL), RADIUS, CONTROL);
+        for (id, bx, bw) in [(ids[0], x, 36), (ids[1], x + 36, w - 72), (ids[2], x + w - 36, 36)] {
+            let r = self.r(bx, y, bw, CTL);
+            self.hits.push((id, r));
+            let hover = r.inside(self.mouse);
+            if hover {
+                self.panel(r, RADIUS, CONTROL_HOVER);
+            }
+            let c = if hover { FG } else { SOFT };
+            if id == ids[0] {
+                self.icon(r, Icon::Minus, 16, c);
+            } else if id == ids[2] {
+                self.icon(r, Icon::Plus, 16, c);
+            } else if menu {
+                self.text(bx + 8, y, bw - 30, CTL, s, BODY, false, ink);
+                self.icon(self.r(bx + bw - 22, y, 18, CTL), Icon::Down, 13, SOFT);
+            } else {
+                label(self.dc, r, s, self.u(BODY), false, ink, true);
+            }
+        }
+    }
+    /// Filled group of `rows` settings. Returns the top of the first row.
+    unsafe fn section(&self, y: i32, rows: i32, title: &str, note: &str, ink: u32) -> i32 {
+        self.panel(self.r(PX, y, PW, HEAD + rows * ROW + 6), 16, PANEL);
+        self.text(LX, y + 8, 260, 34, title, 19, true, FG);
+        let from = LX + self.width(title, 19, true) + 20;
+        self.text_right(from, y + 9, LR - from, 34, note, SMALL, ink);
+        y + HEAD
+    }
+    /// Setting row: name on the left (click for help), control drawn by the caller.
+    unsafe fn row(&mut self, y: i32, name: &str, help: Option<usize>, line: bool) {
+        let w = self.width(name, BODY, false);
+        let mut ink = SOFT;
+        if let Some(i) = help {
+            let area = self.r(LX, y, w + 34, ROW);
+            self.hits.push((HELP_BASE + i, area));
+            let hover = area.inside(self.mouse);
+            if hover {
+                ink = FG;
+            }
+            let dot = self.r(LX + w + 10, y + (ROW - 20) / 2, 20, 20);
+            self.panel(dot, 10, if hover { ACCENT } else { CONTROL });
+            label(self.dc, dot, "?", self.u(SMALL), false, if hover { FG } else { MUTED }, true);
+        }
+        self.text(LX, y, w + 4, ROW, name, BODY, false, ink);
+        if line {
+            self.hline(LX, y + ROW, LR - LX);
+        }
+    }
+    /// Rail action: the whole tile runs it, the shortcut on the right edits it.
+    /// The tile floods with its own colour while the function is running.
+    unsafe fn action_row(&mut self, i: usize, y: i32, a: &App) {
+        const TH: i32 = 64;
+        let v = &a.studio;
+        let id = [REC, REPLAY, CLIP][i];
+        let r = self.r(RX, y, RW, TH);
+        self.hits.push((id, r));
 
-        // Header
+        let keys = v.shortcut(i).replace(" + ", "+");
+        let chip_w = self.width(&keys, SMALL, false) + 20;
+        let chip = self.r(RX + RW - chip_w - 14, y + 17, chip_w, 30);
+        self.hits.push((EDIT_KEY + i, chip));
+        let on_chip = chip.inside(self.mouse);
+        let hover = r.inside(self.mouse) && !on_chip;
+
+        let (icon, color, live) = match i {
+            0 => (if v.rec { Icon::Stop } else { Icon::Record }, REC_INK, v.rec),
+            1 => (Icon::Replay, LIVE_INK, v.replay),
+            _ => (Icon::Clip, WARN, false),
+        };
+        // A clip needs the replay buffer, so it stays dim until replay is on.
+        let off = i == 2 && !v.replay;
+        let bg = match (live, hover) {
+            (true, _) => color,
+            (_, true) => CONTROL,
+            _ => TILE,
+        };
+        self.panel(r, 14, bg);
+        let block = self.r(RX + 12, y + 12, 40, 40);
+        let (block_bg, icon_ink) = match (live, off) {
+            (true, _) => (INK, color),
+            (_, true) => (CONTROL, MUTED),
+            _ => (color, INK),
+        };
+        self.panel(block, 10, block_bg);
+        self.icon(block, icon, 24, icon_ink);
+
+        let title_ink = if live { INK } else if off { MUTED } else { FG };
+        let title_w = RW - chip_w - 14 - 64 - 8;
+        self.text(RX + 64, y, title_w, TH, v.title(id), 16, true, title_ink);
+
+        self.panel(chip, 8, if on_chip { CONTROL_HOVER } else { INK });
+        let ink = if !v.hot.active(i) {
+            WARN
+        } else if on_chip {
+            FG
+        } else {
+            SOFT
+        };
+        label(self.dc, chip, &keys, self.u(SMALL), false, ink, true);
+    }
+    /// Clock in fixed-width cells, so it does not shift as digits change.
+    unsafe fn clock(&self, x: i32, y: i32, size: i32, s: &str) {
+        let cell = self.width("0", size, true);
+        let mut at = x;
+        for c in s.chars() {
+            let w = if c == ':' { cell / 2 } else { cell };
+            let r = self.r(at - 4, y, w + 8, size + 8);
+            label(self.dc, r, c.encode_utf8(&mut [0; 4]), self.u(size), true, FG, true);
+            at += w;
+        }
+    }
+    unsafe fn rail(&mut self, a: &App) {
+        let dc = self.dc;
+        let v = &a.studio;
+
         let icon = LoadImageW(
             GetModuleHandleW(null()),
             1usize as _,
             IMAGE_ICON,
-            self.u(42),
-            self.u(42),
+            self.u(44),
+            self.u(44),
             LR_SHARED,
         );
-        DrawIconEx(
-            dc,
-            self.u(28),
-            self.u(26),
-            if icon.is_null() { app_icon() } else { icon },
-            self.u(42),
-            self.u(42),
-            0,
-            null_mut(),
-            DI_NORMAL,
-        );
-        self.text(84, 21, 185, 30, "Suite Print", 22, true, FG);
-        round_argb(dc, self.r(235, 29, 52, 18), self.u(9), 0x18_ffffff, EDGE);
-        label(dc, self.r(235, 29, 52, 18), "2.1.2", self.u(10), true, SOFT, true);
-        self.text(85, 51, 215, 20, t(6), 12, false, MUTED);
+        let icon = if icon.is_null() { app_icon() } else { icon };
+        DrawIconEx(dc, self.u(RX), self.u(20), icon, self.u(44), self.u(44), 0, null_mut(), DI_NORMAL);
+        self.text(RX + 56, 20, 220, 44, "Suite Print", 24, true, FG);
+        self.text_right(RX + RW - 60, 22, 60, 44, "2.1.2", SMALL, MUTED);
 
-        // Live status capsule
-        let (live_ink, live_bg, live_edge) = if v.rec {
-            (REC_INK, 0xff00_0000 | REC_SOFT, REC_EDGE)
-        } else if v.replay {
-            (ACCENT, 0xff00_0000 | ACCENT_SOFT, ACCENT_EDGE)
-        } else {
-            (SOFT, 0xff00_0000 | CARD, EDGE)
-        };
-        round_argb(dc, self.r(314, 31, 326, 34), self.u(17), live_bg, live_edge);
-        round_argb(dc, self.r(330, 44, 8, 8), self.u(4), 0xff00_0000 | live_ink, 0);
-        self.text(348, 31, 280, 34, &v.state(), 13, true, live_ink);
+        // Capture is what the app is for, so it is the only tile always lit.
+        let r = self.r(RX, 84, RW, 76);
+        self.hits.push((13, r));
+        self.panel(r, 14, if r.inside(self.mouse) { ACCENT_HOVER } else { ACCENT });
+        self.icon(self.r(RX + 12, 84, 40, 76), Icon::Capture, 30, FG);
+        let keys = combo(a.cfg.mods, a.cfg.key).replace(" + ", "+");
+        let keys_w = self.width(&keys, SMALL, false) + 4;
+        self.text(RX + 64, 84, RW - 64 - keys_w - 28, 76, a.cfg.s(4), 18, true, FG);
+        self.text_right(RX + RW - 20 - keys_w, 84, keys_w, 76, &keys, SMALL, FG);
 
-        self.pill_btn(49, 682, 31, 136, 34, s(49), 5, 10);
-        self.pill_btn(FOLDER, 830, 31, 136, 34, t(5), 5, 10);
-
-        // Top action cards: Recording, Replay, Clip
-        for (i, x) in [26, 345, 664].into_iter().enumerate() {
-            let id = [REC, REPLAY, CLIP][i];
-            let active = (i == 0 && v.rec) || (i == 1 && v.replay);
-            let accent = [REC_INK, ACCENT, CLIP_INK][i];
-            let (card_bg, card_edge) = if i == 0 && active {
-                (CARD_LIVE, REC_EDGE)
-            } else if i == 1 && active {
-                (CARD_REPLAY, ACCENT_EDGE)
-            } else {
-                (CARD, EDGE)
-            };
-            self.card(x, 96, 304, 152, card_bg, card_edge);
-
-            // Clean active indicator bar at top of card
-            if active {
-                round_argb(
-                    dc,
-                    self.r(x + 22, 96, 260, 2),
-                    self.u(1),
-                    0xff00_0000 | accent,
-                    0,
-                );
-            }
-
-            // Borderless tinted icon badge
-            round_argb(
-                dc,
-                self.r(x + 18, 114, 42, 42),
-                self.u(11),
-                0x1a00_0000 | accent,
-                0,
-            );
-            let stroke = |pts: &[P]| {
-                let pts: Vec<_> = pts
-                    .iter()
-                    .map(|p| (self.u(x + 39 + p.0), self.u(135 + p.1)))
-                    .collect();
-                path(dc, &pts, accent, self.u(2).max(1), 0);
-            };
-            match i {
-                0 => {
-                    if active {
-                        round_argb(
-                            dc,
-                            self.r(x + 31, 127, 16, 16),
-                            self.u(4),
-                            0xff00_0000 | accent,
-                            0,
-                        );
-                    } else {
-                        round_argb(
-                            dc,
-                            self.r(x + 30, 126, 18, 18),
-                            self.u(9),
-                            0xff00_0000 | accent,
-                            0,
-                        );
-                    }
-                }
-                1 => {
-                    replay_icon(
-                        dc,
-                        self.u(x + 39) as f32,
-                        self.u(135) as f32,
-                        self.u(9) as f32,
-                        accent,
-                        (self.scale * 1.9).max(1.4) as f32,
-                    );
-                }
-                _ => {
-                    stroke(&[(-8, -9), (9, -9), (9, 9), (-8, 9), (-8, -9)]);
-                    stroke(&[(-2, -4), (4, 0), (-2, 4), (-2, -4)]);
-                }
-            }
-
-            self.text(x + 74, 110, 212, 26, names(i, v.lang), 16, true, FG);
-
-            // Clickable shortcut pill (keeps bounds covering test coordinates)
-            let area = self.r(x + 73, 143, 214, 30);
-            self.hits.push((EDIT_KEY + i, area));
-            let hover = area.inside(self.mouse);
-            let ink = if !v.hot.active(i) {
-                WARN
-            } else if hover {
-                FG
-            } else {
-                SOFT
-            };
-            round_argb(
-                dc,
-                area,
-                self.u(8),
-                0xff00_0000 | if hover { SURFACE_HOVER } else { WELL },
-                if hover { EDGE_HOVER } else { EDGE },
-            );
-            self.text(x + 84, 143, 172, 30, &v.shortcut(i), 12, true, ink);
-            let pencil = |pts: &[P]| {
-                let pixels: Vec<_> = pts
-                    .iter()
-                    .map(|(dx, dy)| (self.u(x + 264 + dx), self.u(151 + dy)))
-                    .collect();
-                path(dc, &pixels, ink, self.u(1).max(1), 0)
-            };
-            pencil(&[(1, 13), (2, 9), (10, 1), (13, 4), (5, 12), (1, 13)]);
-            pencil(&[(8, 3), (11, 6)]);
-
-            let action = if i == 2 {
-                format!("{}   ·   {} s", v.title(id), v.cfg.seconds)
-            } else {
-                v.title(id).into()
-            };
-            let btn_mode = if i == 0 && active {
-                4
-            } else if i == 1 && active {
-                1
-            } else if i == 0 {
-                2
-            } else {
-                0
-            };
-            self.pill_btn(id, x + 17, 188, 270, 42, &action, btn_mode, 10);
+        for i in 0..3 {
+            self.action_row(i, 172 + i as i32 * 74, a);
         }
 
-        // Bottom two configuration cards
-        self.card(26, 266, 463, 314, CARD, EDGE);
-        self.card(505, 266, 463, 314, CARD, EDGE);
-
-        // --- Left Card: Video & Replay ---
-        self.text(47, 282, 240, 28, t(7), 16, true, FG);
-        self.pill_btn(
-            CODEC,
-            306,
-            283,
-            88,
-            26,
-            if v.cfg.hevc { "HEVC" } else { "H.264" },
-            if v.cfg.hevc { 1 } else { 3 },
-            13,
-        );
-        self.pill_btn(
-            RC,
-            400,
-            283,
-            66,
-            26,
-            if v.cfg.vbr { "VBR" } else { "CBR" },
-            if v.cfg.vbr { 1 } else { 3 },
-            13,
-        );
-        self.text(47, 314, 418, 22, t(24), 12, false, MUTED);
-
-        // Resolution, FPS, Bitrate row
-        self.btn(
-            SIZE,
-            47,
-            345,
-            136,
-            38,
-            &format!("{}  ▾", v.cfg.res_label()),
-            0,
-        );
-        self.btn(FPS, 191, 345, 128, 38, &format!("{} FPS", v.cfg.fps), 0);
-        self.btn(
-            RATE,
-            327,
-            345,
-            139,
-            38,
-            &format!("{} Mb/s  ▾", v.cfg.rate),
-            0,
-        );
-
-        // Audio source
-        self.text(47, 399, 409, 22, t(8), 13, true, FG);
-        self.btn(
-            AUDIO,
-            47,
-            427,
-            183,
-            36,
-            t(if v.cfg.game { 10 } else { 9 }),
-            if v.cfg.game { 1 } else { 0 },
-        );
-        let who = if v.cfg.game {
-            v.target
-                .as_ref()
-                .map(|(_, n)| n.as_str())
-                .unwrap_or_else(|| t(11))
+        // Live readout: only present while something is running.
+        let mut y = 408;
+        let busy = v.stopping || v.running.is_some() && !v.ready;
+        if busy {
+            self.text(RX, y, RW, 24, &v.state(), BODY, false, SOFT);
+            y += 36;
         } else {
-            t(25)
-        };
-        self.btn(GAME, 238, 427, 228, 36, &format!("{who}  ▾"), 0);
-        self.text(
-            47,
-            468,
-            417,
-            20,
-            t(if v.cfg.game { 29 } else { 28 }),
-            12,
-            false,
-            MUTED,
-        );
-
-        fill(dc, self.r(47, 498, 419, 1), DIVIDER);
-
-        // Replay duration & memory estimate (progress bar removed)
-        let (ram_mb, disk_mb) = v.cfg.estimate_mb();
-        self.text(47, 509, 180, 32, t(12), 13, true, FG);
-        self.btn(LESS, 265, 510, 38, 34, "−", 0);
-        self.btn(
-            LENGTH,
-            310,
-            510,
-            111,
-            34,
-            &format!("{} s  ▾", v.cfg.seconds),
-            3,
-        );
-        self.btn(MORE, 428, 510, 38, 34, "+", 0);
-        self.text(
-            47,
-            544,
-            419,
-            22,
-            &format!("Estimativa:  ~{ram_mb} MB RAM  ·  ~{disk_mb} MB/min em disco"),
-            11,
-            false,
-            MUTED,
-        );
-
-        // --- Right Card: Screen Capture ---
-        self.text(526, 282, 410, 28, t(26), 16, true, FG);
-        self.text(526, 314, 420, 22, s(1), 12, false, MUTED);
-        for (i, (name, flag)) in [("Ctrl", 2), ("Alt", 1), ("Shift", 4)].iter().enumerate() {
-            self.btn(
-                *flag as usize,
-                526 + i as i32 * 60,
-                345,
-                54,
-                38,
-                name,
-                (a.mods & flag != 0) as u8,
-            );
-        }
-        self.btn(8, 706, 345, 95, 38, &format!("{}  ▾", key_name(a.key)), 0);
-        self.btn(9, 807, 345, 140, 38, s(3), 1);
-        self.text(
-            526,
-            389,
-            420,
-            24,
-            &a.status,
-            12,
-            false,
-            if a.error { WARN } else { ACCENT },
-        );
-
-        fill(dc, self.r(526, 418, 421, 1), DIVIDER);
-
-        self.text(526, 429, 228, 36, s(60), 13, true, FG);
-        self.btn(
-            10,
-            798,
-            429,
-            149,
-            36,
-            &format!(
-                "{}  ▾",
-                if a.cfg.delay == 0 {
-                    s(61).to_string()
+            if v.rec {
+                let secs = v.start.elapsed().as_secs();
+                let time = if secs >= 3600 {
+                    format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
                 } else {
-                    format!("{} s", a.cfg.delay)
-                }
-            ),
-            0,
-        );
-
-        self.text(526, 471, 366, 34, s(48), 12, false, SOFT);
-        let toggle = self.r(520, 469, 430, 38);
-        self.hits.push((11, toggle));
-        let on = a.cfg.quick;
-        let track = if on {
-            ACCENT
-        } else if toggle.inside(self.mouse) {
-            0x364154
-        } else {
-            0x262f3e
-        };
-        round_argb(dc, self.r(902, 477, 44, 22), self.u(11), 0xff00_0000 | track, 0);
-        let knob = if on { DARK } else { FG };
-        round_argb(
-            dc,
-            self.r(if on { 927 } else { 905 }, 480, 16, 16),
-            self.u(8),
-            0xff00_0000 | knob,
-            0,
-        );
-        self.pill_btn(13, 526, 517, 421, 44, s(4), 2, 10);
-
-        // Footer bar
-        let note = if v.note.is_empty() {
+                    format!("{:02}:{:02}", secs / 60, secs % 60)
+                };
+                self.text(RX, y, RW, 22, v.s(17), BODY, true, REC_INK);
+                self.clock(RX, y + 22, 60, &time);
+                y += 106;
+            }
             if v.replay {
-                t(24)
-            } else {
-                t(18)
+                let full = v.cfg.seconds.max(1);
+                let have = v.buffered.min(full);
+                self.text(RX, y, 180, 22, names(1, v.lang), BODY, true, LIVE_INK);
+                // Once full, the buffer keeps rolling: show how long it has been on.
+                let amount = if have == full {
+                    format!("{:02}:{:02}", v.elapsed / 60, v.elapsed % 60)
+                } else {
+                    format!("{have} / {full} s")
+                };
+                self.text_right(RX + 180, y, RW - 180, 22, &amount, BODY, FG);
+                self.panel(self.r(RX, y + 32, RW, 14), 7, CONTROL);
+                if have > 0 {
+                    let w = (RW * have as i32 / full as i32).max(14);
+                    self.panel(self.r(RX, y + 32, w, 14), 7, LIVE_INK);
+                }
+                y += 64;
             }
-        } else {
-            &v.note
-        };
-        self.text(
-            28,
-            596,
-            690,
-            38,
-            note,
-            12,
-            false,
-            if v.bad { REC_INK } else { SOFT },
-        );
-        self.pill_btn(12, 728, 597, 238, 36, s(5), 5, 10);
-
-        // Shortcut editor modal
-        if let Some(d) = &v.hot.draft {
-            self.hits.clear();
-            if let Some(shade) = Surface::new(1, 1) {
-                fill(shade.dc, R(0, 0, 1, 1), 0x05070b);
-                AlphaBlend(
-                    dc,
-                    0,
-                    0,
-                    self.w,
-                    self.h,
-                    shade.dc,
-                    0,
-                    0,
-                    1,
-                    1,
-                    BLENDFUNCTION {
-                        BlendOp: 0,
-                        BlendFlags: 0,
-                        SourceConstantAlpha: 195,
-                        AlphaFormat: 0,
-                    },
-                );
-            }
-            let b = d.binding;
-            self.card(224, 176, 546, 308, CARD, EDGE_HOVER);
-        self.text(
-            251,
-            198,
-            488,
-            34,
-            &format!("{}   ·   {}", s(6), names(d.index, v.lang)),
-            18,
-            true,
-            FG,
-        );
-            self.text(251, 238, 492, 22, names(3, v.lang), 13, false, SOFT);
-            for (i, (id, name, flag)) in [
-                (KEY_CTRL, "Ctrl", MOD_CONTROL),
-                (KEY_ALT, "Alt", MOD_ALT),
-                (KEY_SHIFT, "Shift", MOD_SHIFT),
-            ]
-            .iter()
-            .enumerate()
-            {
-                self.btn(
-                    *id,
-                    251 + 103 * i as i32,
-                    282,
-                    94,
-                    44,
-                    name,
-                    (b.mods & flag != 0) as u8,
-                );
-            }
-            self.btn(
-                KEY_MENU,
-                560,
-                282,
-                183,
-                44,
-                &format!("{}   ▾", key_name(b.key)),
-                0,
-            );
-            if d.error.is_empty() {
-                round_argb(
-                    dc,
-                    self.r(251, 340, 492, 36),
-                    self.u(9),
-                    0xff00_0000 | WELL,
-                    EDGE,
-                );
-                label(
-                    dc,
-                    self.r(251, 340, 492, 36),
-                    &b.text(),
-                    self.u(15),
-                    true,
-                    ACCENT,
-                    true,
-                );
-            } else {
-                self.text(251, 343, 492, 33, &d.error, 13, true, WARN);
-            }
-            fill(dc, self.r(251, 392, 492, 1), DIVIDER);
-            self.btn(KEY_DEFAULT, 251, 412, 143, 45, names(4, v.lang), 0);
-            self.btn(KEY_CANCEL, 416, 412, 133, 45, s(39), 5);
-            self.pill_btn(KEY_SAVE, 559, 412, 184, 45, s(3), 2, 10);
         }
+        let note = if !v.note.is_empty() && v.note != v.state() {
+            v.note.as_str()
+        } else if v.replay || v.rec || busy {
+            ""
+        } else {
+            v.s(18)
+        };
+        let ink = if v.bad { REC_INK } else { MUTED };
+        let foot = H - GAP - 44;
+        wrap_label(dc, self.r(RX, y, RW, (foot - 64 - y).max(20)), note, self.u(BODY), false, ink);
+
+        let half = (RW - 10) / 2;
+        for (id, x, s) in [(49, RX, a.cfg.s(49)), (FOLDER, RX + half + 10, v.s(5))] {
+            let r = self.r(x, foot - 54, half, 44);
+            let ink = self.surface_btn(id, r, Look::Normal);
+            self.icon(self.r(x + 14, foot - 54, 22, 44), Icon::Folder, 20, FG);
+            self.text(x + 46, foot - 54, half - 52, 44, s, BODY, false, ink);
+        }
+        self.btn(12, RX, foot, RW, 44, a.cfg.s(5), Look::Normal);
+    }
+    unsafe fn settings(&mut self, a: &App) {
+        let s = |i| a.cfg.s(i);
+        let v = &a.studio;
+        let l = |i: usize| TEXT[i][v.lang];
+        let c = &v.cfg;
+
+        fill(self.dc, R(0, 0, self.w, self.h), BG);
+        self.rail(a);
+
+        // Screen capture
+        let mut y = self.section(GAP, 3, v.s(26), &a.status, if a.error { WARN } else { MUTED });
+        self.row(y, s(1), Some(7), true);
+        let changed = (a.mods, a.key) != (a.cfg.mods, a.cfg.key);
+        let save_w = (self.width(s(3), BODY, true) + 32).max(88);
+        let mut x = LR - save_w;
+        let look = if changed { Look::Primary } else { Look::Normal };
+        self.btn(9, x, y + 6, save_w, CTL, s(3), look);
+        x -= 8;
+        self.select(8, x, y + 6, 100, &key_name(a.key), FG);
+        x -= 100 + 8;
+        for (name, flag, w) in [("Shift", 4u32, 60), ("Alt", 1, 48), ("Ctrl", 2, 54)] {
+            x -= w;
+            let on = a.mods & flag != 0;
+            let r = self.r(x, y + 6, w, CTL);
+            let ink = self.surface_btn(flag as usize, r, if on { Look::On } else { Look::Normal });
+            label(self.dc, r, name, self.u(BODY), false, if on { ink } else { MUTED }, true);
+            x -= 4;
+        }
+        y += ROW;
+        self.row(y, s(60), Some(8), true);
+        let delay = if a.cfg.delay == 0 {
+            s(61).to_string()
+        } else {
+            format!("{} s", a.cfg.delay)
+        };
+        self.select(10, LR, y + 6, 170, &delay, FG);
+        y += ROW;
+        self.row(y, s(48), Some(9), false);
+        let area = self.r(LR - 56, y, 60, ROW);
+        self.hits.push((11, area));
+        let on = a.cfg.quick;
+        let track = match (on, area.inside(self.mouse)) {
+            (true, false) => ACCENT,
+            (true, true) => ACCENT_HOVER,
+            (false, true) => FAINT,
+            _ => CONTROL_HOVER,
+        };
+        self.panel(self.r(LR - 50, y + 10, 50, 28), 14, track);
+        self.panel(self.r(if on { LR - 25 } else { LR - 47 }, y + 13, 22, 22), 11, FG);
+        y += ROW + 6 + 12;
+
+        // Video. Values dim while a session runs because they are locked.
+        let ink = if v.running.is_some() { MUTED } else { FG };
+        y = self.section(y, 5, l(7), v.s(24), MUTED);
+        self.row(y, l(0), Some(0), true);
+        self.select(SIZE, LR, y + 6, 170, &c.res_label(), ink);
+        y += ROW;
+        self.row(y, l(1), Some(1), true);
+        self.segments(FPS, y + 6, 85, ["30", "60"], (c.fps != 30) as usize, ink);
+        y += ROW;
+        self.row(y, l(2), Some(2), true);
+        self.select(RATE, LR, y + 6, 170, &format!("{} Mb/s", c.rate), ink);
+        y += ROW;
+        self.row(y, l(3), Some(3), true);
+        self.segments(CODEC, y + 6, 85, ["H.264", "HEVC"], c.hevc as usize, ink);
+        y += ROW;
+        self.row(y, l(4), Some(4), false);
+        self.segments(RC, y + 6, 85, ["CBR", "VBR"], c.vbr as usize, ink);
+        y += ROW + 6 + 12;
+
+        // Audio
+        y = self.section(y, 2, l(6), v.s(if c.game { 29 } else { 28 }), MUTED);
+        self.row(y, v.s(8), Some(5), true);
+        self.segments(AUDIO, y + 6, 160, [v.s(9), v.s(10)], c.game as usize, ink);
+        y += ROW;
+        self.row(y, l(5), None, false);
+        let who = match (&v.target, c.game) {
+            (_, false) => v.s(25),
+            (Some((_, n)), _) => n.as_str(),
+            _ => v.s(11),
+        };
+        self.select(GAME, LR, y + 6, 320, who, if c.game { ink } else { MUTED });
+        y += ROW + 6 + 12;
+
+        // Replay
+        let (ram, disk) = c.estimate_mb();
+        let cost = format!("~{ram} MB RAM, ~{disk} MB/min");
+        y = self.section(y, 1, names(1, v.lang), &cost, MUTED);
+        self.row(y, v.s(12), Some(6), false);
+        let len = format!("{} s", c.seconds);
+        self.stepper([LESS, LENGTH, MORE], LR - 170, y + 6, 170, &len, true, ink);
+
+        if v.hot.draft.is_some() {
+            self.shortcut_editor(a);
+        }
+    }
+    unsafe fn shortcut_editor(&mut self, a: &App) {
+        let v = &a.studio;
+        let s = |i| a.cfg.s(i);
+        let Some(d) = &v.hot.draft else { return };
+        self.hits.clear();
+        self.shade(190);
+        let (w, h) = (500, 340);
+        let (x, y) = ((W - w) / 2, (H - h) / 2);
+        let r = self.r(x, y, w, h);
+        round_argb(self.dc, r, self.u(18), 0xff00_0000 | PANEL, EDGE);
+        let title = format!("{}: {}", s(6), names(d.index, v.lang));
+        self.text(x + 24, y + 20, w - 48, 32, &title, 20, true, FG);
+        self.text(x + 24, y + 54, w - 48, 24, names(3, v.lang), BODY, false, SOFT);
+
+        // The combination as key caps, the way it is pressed.
+        let b = d.binding;
+        let text = b.text();
+        let caps: Vec<&str> = text.split(" + ").collect();
+        let widths: Vec<i32> = caps
+            .iter()
+            .map(|k| (self.width(k, 20, true) + 32).max(54))
+            .collect();
+        let mut cx = x + (w - widths.iter().sum::<i32>() - 10 * (caps.len() as i32 - 1)) / 2;
+        for (cap, cw) in caps.iter().zip(&widths) {
+            let r = self.r(cx, y + 98, *cw, 54);
+            self.panel(R(r.0, r.1 + self.u(4), r.2, r.3), 12, INK);
+            self.panel(r, 12, CONTROL_HOVER);
+            label(self.dc, r, cap, self.u(20), true, FG, true);
+            cx += cw + 10;
+        }
+        let error = self.r(x + 24, y + 164, w - 48, 24);
+        label(self.dc, error, &d.error, self.u(SMALL), false, WARN, true);
+
+        let mut bx = x + 24;
+        for (id, name, flag) in [
+            (KEY_CTRL, "Ctrl", MOD_CONTROL),
+            (KEY_ALT, "Alt", MOD_ALT),
+            (KEY_SHIFT, "Shift", MOD_SHIFT),
+        ] {
+            let on = b.mods & flag != 0;
+            self.btn(id, bx, y + 200, 76, 40, name, if on { Look::On } else { Look::Normal });
+            bx += 84;
+        }
+        let right = x + w - 24;
+        self.select(KEY_MENU, right, y + 202, right - bx, &key_name(b.key), FG);
+
+        self.hline(x + 24, y + 260, w - 48);
+        let default_w = self.width(names(4, v.lang), BODY, false) + 28;
+        self.btn(KEY_DEFAULT, x + 14, y + 280, default_w, 40, names(4, v.lang), Look::Quiet);
+        self.btn(KEY_CANCEL, right - 140 - 10 - 116, y + 280, 116, 40, s(39), Look::Normal);
+        self.btn(KEY_SAVE, right - 140, y + 280, 140, 40, s(3), Look::Primary);
     }
     unsafe fn selection(&self, a: &App) {
         let Some(shot) = &a.shot else { return };
@@ -676,269 +620,263 @@ impl Ui {
         let view = R(0, 0, self.w, self.h);
         shot.draw(dc, view);
         let r = a.selection();
+        let chosen = r.2 > 0 && r.3 > 0;
         let saved = SaveDC(dc);
-        if r.2 > 0 && r.3 > 0 {
+        if chosen {
             ExcludeClipRect(dc, r.0, r.1, r.0 + r.2, r.1 + r.3);
         }
-        if let Some(shade) = Surface::new(1, 1) {
-            fill(shade.dc, R(0, 0, 1, 1), 0x05070b);
-            AlphaBlend(
-                dc,
-                0,
-                0,
-                self.w,
-                self.h,
-                shade.dc,
-                0,
-                0,
-                1,
-                1,
-                BLENDFUNCTION {
-                    BlendOp: 0,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: 145,
-                    AlphaFormat: 0,
-                },
-            );
-        }
+        self.shade(130);
         RestoreDC(dc, saved);
-        if r.2 > 0 && r.3 > 0 {
-            border(dc, r, ACCENT);
+        if chosen {
+            // Dark outline under the white one keeps it visible on any image.
+            border(dc, R(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2), INK);
+            border(dc, r, 0xffffff);
+            let arm = self.u(22).min(r.2 / 3).min(r.3 / 3);
+            let t = self.u(5).max(3);
+            if arm > t {
+                let (x2, y2) = (r.0 + r.2, r.1 + r.3);
+                for (x, y) in [
+                    (r.0 - t, r.1 - t),
+                    (x2 - arm, r.1 - t),
+                    (r.0 - t, y2),
+                    (x2 - arm, y2),
+                ] {
+                    fill(dc, R(x, y, arm + t, t), 0xffffff);
+                }
+                for (x, y) in [
+                    (r.0 - t, r.1 - t),
+                    (x2, r.1 - t),
+                    (r.0 - t, y2 - arm),
+                    (x2, y2 - arm),
+                ] {
+                    fill(dc, R(x, y, t, arm + t), 0xffffff);
+                }
+            }
             let crop = r.source(view, shot.w, shot.h);
-            let tw = self.u(136);
-            let th = self.u(28);
+            let size = format!("{} × {}", crop.2, crop.3);
+            let tw = self.u(self.width(&size, BODY, true) + 24);
+            let th = self.u(32);
+            let above = r.1 - th - self.u(10);
             let tag = R(
                 r.0.min(self.w - tw - self.u(6)).max(self.u(4)),
-                (r.1 - th - self.u(8)).max(self.u(6)),
+                if above >= self.u(6) { above } else { r.1 + self.u(8) },
                 tw,
                 th,
             );
-            round_argb(dc, tag, self.u(14), 0xea0c_0f14, ACCENT_EDGE);
-            label(
-                dc,
-                tag,
-                &format!("{} × {} px", crop.2, crop.3),
-                self.u(13),
-                true,
-                ACCENT,
-                true,
-            );
+            self.panel(tag, RADIUS, ACCENT);
+            label(dc, tag, &size, self.u(BODY), true, 0xffffff, true);
         } else {
-            let ww = self.u(560).min(self.w - 16);
-            let hint = R((self.w - ww) / 2, self.u(24), ww, self.u(42));
-            round_argb(dc, hint, self.u(21), 0xe614_1922, EDGE_HOVER);
-            label(
-                dc,
-                hint,
-                &format!("{}    ·    {}", a.cfg.s(15), a.cfg.s(59)),
-                self.u(13),
-                true,
-                FG,
-                true,
-            );
+            let (main, extra) = (a.cfg.s(15), a.cfg.s(59));
+            let (mw, ew) = (self.width(main, 17, true), self.width(extra, BODY, false));
+            let ww = self.u(mw + ew + 68).min(self.w - 16);
+            let hint = R((self.w - ww) / 2, self.u(28), ww, self.u(54));
+            self.panel(hint, 16, INK);
+            let left = R(hint.0 + self.u(24), hint.1, self.u(mw + 4), hint.3);
+            label(dc, left, main, self.u(17), true, 0xffffff, false);
+            let from = left.0 + left.2 + self.u(16);
+            let right = R(from, hint.1, hint.0 + hint.2 - from - self.u(16), hint.3);
+            label(dc, right, extra, self.u(BODY), false, SOFT, false);
         }
     }
     unsafe fn editor(&mut self, a: &App, d: &Doc) {
         let dc = self.dc;
         let s = |i| a.cfg.s(i);
+        let l = |i: usize| TEXT[i][a.cfg.lang];
         let w = (self.w as f64 / self.scale) as i32;
         let h = (self.h as f64 / self.scale) as i32;
 
-        fill(dc, R(0, 0, self.w, self.h), 0x090b0f);
-        fill(dc, self.r(0, 0, w + 2, 118), CARD);
-        fill(dc, self.r(0, 117, w + 2, 1), DIVIDER);
+        fill(dc, R(0, 0, self.w, self.h), BG);
+        fill(dc, self.r(0, 0, w + 2, ED_TOP), PANEL);
+        let foot = h - 58;
+        fill(dc, self.r(0, foot, w + 2, 62), PANEL);
 
-        let tools = [
-            (20, 19, Tool::Pen, 106),
-            (21, 50, Tool::Arrow, 82),
-            (22, 51, Tool::Box, 110),
-            (24, 20, Tool::Text, 84),
-            (25, 21, Tool::Image, 140),
-        ];
-        let mut x = 16;
-        for (id, n, t, bw) in tools {
-            self.btn(id, x, 13, bw, 38, s(n), (t == d.tool) as u8);
-            x += bw + 8;
+        // Top bar: tools, history, output.
+        let mut tips: Vec<(usize, String)> = vec![];
+        let mut x = 14;
+        for (id, n, t, icon) in [
+            (20, 19, Tool::Pen, Icon::Pen),
+            (21, 50, Tool::Arrow, Icon::Arrow),
+            (22, 51, Tool::Box, Icon::Rect),
+            (24, 20, Tool::Text, Icon::Text),
+            (25, 21, Tool::Image, Icon::Image),
+        ] {
+            self.icon_btn(id, x, 10, 46, 44, icon, t == d.tool, true);
+            tips.push((id, s(n).into()));
+            x += 52;
         }
-        self.btn(26, w - 256, 13, 108, 38, s(53), 0);
-        self.pill_btn(27, w - 139, 13, 123, 38, s(23), 2, 9);
+        x += 8;
+        fill(dc, self.r(x, 20, 2, 24), CONTROL_HOVER);
+        x += 13;
+        for (id, n, icon, redo, key) in [
+            (28, 55, Icon::Undo, false, "Ctrl+Z"),
+            (29, 56, Icon::Redo, true, "Ctrl+Y"),
+        ] {
+            self.icon_btn(id, x, 10, 46, 44, icon, false, d.can(redo));
+            tips.push((id, format!("{}  {key}", s(n))));
+            x += 52;
+        }
+        let save_w = self.width(s(23), BODY, true) + 36;
+        let copy_w = self.width(s(53), BODY, false) + 36;
+        self.btn(27, w - 14 - save_w, 11, save_w, 42, s(23), Look::Primary);
+        self.btn(26, w - 24 - save_w - copy_w, 11, copy_w, 42, s(53), Look::Normal);
+        tips.push((27, "Ctrl+S".into()));
+        tips.push((26, "Ctrl+C".into()));
 
-        fill(dc, self.r(16, 57, w - 32, 1), DIVIDER);
-
-        self.btn(28, 16, 67, 94, 36, s(55), 5);
-        self.btn(29, 116, 67, 90, 36, s(56), 5);
-        self.btn(30, 220, 67, 92, 36, &format!("    {}", s(22)), 0);
-        round_argb(
-            dc,
-            self.r(231, 78, 14, 14),
-            self.u(7),
-            0xff00_0000 | d.ink,
-            0x66ff_ffff,
-        );
-        if d.tool == Tool::Pen {
-            self.btn(31, 322, 67, 138, 36, &format!("{}  ▾", s(24 + d.style)), 0);
-        }
-        if matches!(d.tool, Tool::Pen | Tool::Arrow | Tool::Box) {
-            self.btn(32, 468, 67, 34, 36, "−", 0);
-            self.btn(33, 506, 67, 76, 36, &format!("{} px", d.width), 3);
-            self.btn(34, 586, 67, 34, 36, "+", 0);
-        } else if d.tool == Tool::Text {
-            self.btn(35, 322, 67, 198, 36, s(40), 0);
-        }
-        if w >= 1040 && d.tool != Tool::Image && d.tool != Tool::Mask {
-            for (i, c) in SWATCHES.iter().enumerate() {
-                let sx = 640 + (i as i32) * 30;
-                let r = self.r(sx, 75, 20, 20);
-                self.hits.push((70 + i, self.r(sx - 4, 71, 28, 28)));
-                if r.inside(self.mouse) || d.ink == *c {
-                    round_argb(
-                        dc,
-                        self.r(sx - 3, 72, 26, 26),
-                        self.u(13),
-                        0,
-                        0xff00_0000 | ACCENT,
-                    );
-                }
-                round_argb(dc, r, self.u(10), 0xff00_0000 | *c, 0x33ff_ffff);
-            }
-        }
-        self.btn(36, w - 210, 67, 36, 36, "−", 0);
-        self.btn(37, w - 168, 67, 110, 36, s(57), 5);
-        self.btn(38, w - 52, 67, 36, 36, "+", 0);
-
+        // Canvas
         let area = a.area();
         let v = d.view(area);
         let saved = SaveDC(dc);
         IntersectClipRect(dc, 0, area.1 - 6, self.w, area.1 + area.3 + 6);
         d.composed.draw(dc, v);
-        if let Some(i) = d.selected {
-            let m = &d.layers[i];
-            if m.tool == Tool::Image {
-                let b = m.bounds;
-                let (cx_img, cy_img) = m.center();
-                let sx = v.2 as f32 / d.base.w as f32;
-                let sy = v.3 as f32 / d.base.h as f32;
-                let vcx = v.0 as f32 + cx_img * sx;
-                let vcy = v.1 as f32 + cy_img * sy;
-                let vw = b.2 as f32 * sx;
-                let vh = b.3 as f32 * sy;
-                dashed_box(dc, vcx, vcy, vw, vh, m.angle, ACCENT, 1.6);
-                let (hw, hh) = (b.2 as f32 / 2.0, b.3 as f32 / 2.0);
-                let rot_dist = (b.2.max(b.3) as f32 * 0.08).clamp(24.0, 48.0);
-                // Top rotation handle + stem line
-                let top_mid = m.world_pt(0.0, -hh);
-                let rot_pt = m.world_pt(0.0, -hh - rot_dist);
-                let tmx = v.0 as f32 + top_mid.0 * sx;
-                let tmy = v.1 as f32 + top_mid.1 * sy;
-                let rx = v.0 as f32 + rot_pt.0 * sx;
-                let ry = v.1 as f32 + rot_pt.1 * sy;
-                line_f(dc, tmx, tmy, rx, ry, ACCENT, 1.5);
-                round_argb(
-                    dc,
-                    R(rx.round() as i32 - 7, ry.round() as i32 - 7, 14, 14),
-                    7,
-                    0xff00_0000 | ACCENT,
-                    0xff0c_0f14,
-                );
-                // 4 corner resize handles
-                for (lx, ly) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
-                    let wp = m.world_pt(lx, ly);
-                    let hx = (v.0 as f32 + wp.0 * sx).round() as i32;
-                    let hy = (v.1 as f32 + wp.1 * sy).round() as i32;
-                    round_argb(
-                        dc,
-                        R(hx - 6, hy - 6, 12, 12),
-                        6,
-                        0xff00_0000 | FG,
-                        0xff00_0000 | ACCENT,
-                    );
-                }
-            } else {
-                let b = m.bounds;
-                let r = R(
-                    v.0 + b.0 * v.2 / d.base.w,
-                    v.1 + b.1 * v.3 / d.base.h,
-                    b.2 * v.2 / d.base.w,
-                    b.3 * v.3 / d.base.h,
-                );
-                border(dc, r, ACCENT);
-                round_argb(
-                    dc,
-                    R(r.0 + r.2 - 6, r.1 + r.3 - 6, 12, 12),
-                    6,
-                    0xff00_0000 | ACCENT,
-                    0xff0c_0f14,
-                );
-            }
+        if let Some(m) = d.selected.and_then(|i| d.layers.get(i)) {
+            self.handles(d, m, v);
         }
         RestoreDC(dc, saved);
 
-        fill(dc, self.r(0, h - 37, w + 1, 40), CARD);
-        fill(dc, self.r(0, h - 37, w + 1, 1), DIVIDER);
-        let img_hint = d
+        // One line of guidance between the canvas and the bottom bar.
+        let image = d
             .selected
             .and_then(|i| d.layers.get(i))
-            .filter(|m| m.tool == Tool::Image)
-            .map(|m| {
-                if m.angle.abs() > 0.5 {
-                    format!(
-                        "Arraste para mover  ·  Cantos para redimensionar  ·  Alça superior para girar ({:.0}°)  ·  Delete remove",
-                        m.angle
-                    )
-                } else {
-                    "Arraste para mover  ·  Cantos para redimensionar  ·  Alça superior para girar  ·  Delete remove"
-                        .to_string()
-                }
-            });
+            .is_some_and(|m| m.tool == Tool::Image);
         let hint = if !a.notice.is_empty() {
             a.notice.as_str()
-        } else if let Some(h) = img_hint.as_deref() {
-            h
+        } else if image {
+            l(10)
         } else {
             match d.tool {
                 Tool::Text => s(if d.selected.is_some() { 32 } else { 29 }),
-                Tool::Image => "Clique em Inserir imagem para adicionar uma foto centralizada.",
+                Tool::Image => "",
                 _ => s(64),
             }
         };
-        self.text(16, h - 37, w - 270, 37, hint, 12, false, SOFT);
-        self.text_right(
-            w - 246,
-            h - 37,
-            230,
-            37,
-            &format!(
-                "{} × {} px   ·   {}%",
-                d.base.w,
-                d.base.h,
-                (v.2 as f64 * 100. / d.base.w as f64).round()
-            ),
-            12,
-            true,
-            ACCENT,
-        );
+        let ink = if a.notice.is_empty() { MUTED } else { FG };
+        label(dc, self.r(16, foot - 28, w - 32, 24), hint, self.u(SMALL), false, ink, true);
+
+        // Bottom bar: properties of the current tool, then zoom.
+        let y = foot + 11;
+        let mut x = 14;
+        if d.tool != Tool::Image {
+            for (i, c) in SWATCHES.iter().enumerate() {
+                let cell = self.r(x, y, 32, CTL);
+                self.hits.push((70 + i, cell));
+                let on = d.ink == *c;
+                if on || cell.inside(self.mouse) {
+                    self.panel(self.r(x + 1, y + 3, 30, 30), 15, if on { FG } else { FAINT });
+                    self.panel(self.r(x + 4, y + 6, 24, 24), 12, PANEL);
+                }
+                round_argb(dc, self.r(x + 6, y + 8, 20, 20), self.u(10), 0xff00_0000 | *c, 0x50ff_ffff);
+                x += 32;
+            }
+            x += 6;
+            let color_w = self.width(s(22), BODY, false) + 52;
+            let r = self.r(x, y, color_w, CTL);
+            self.surface_btn(30, r, Look::Normal);
+            let dot = self.r(x + 11, y + 9, 18, 18);
+            round_argb(dc, dot, self.u(9), 0xff00_0000 | d.ink, 0x66ff_ffff);
+            self.text(x + 38, y, color_w - 42, CTL, s(22), BODY, false, FG);
+            tips.push((30, l(11).into()));
+            x += color_w + 8;
+        }
+        if d.tool == Tool::Pen {
+            self.select(31, x + 150, y, 150, s(24 + d.style), FG);
+            x += 158;
+        }
+        if matches!(d.tool, Tool::Pen | Tool::Arrow | Tool::Box) {
+            let px = format!("{} px", d.width);
+            self.stepper([32, 33, 34], x, y, 156, &px, true, FG);
+            tips.push((33, s(17).into()));
+        } else if d.tool == Tool::Text {
+            let fw = self.width(s(40), BODY, false) + 28;
+            self.btn(35, x, y, fw, CTL, s(40), Look::Normal);
+        }
+        let zoom = (v.2 as f64 * 100. / d.base.w as f64).round();
+        self.stepper([36, 37, 38], w - 14 - 132, y, 132, &format!("{zoom}%"), false, FG);
+        tips.push((36, l(8).into()));
+        tips.push((37, format!("{}  Ctrl+0", s(57))));
+        tips.push((38, l(9).into()));
+        // The image size yields its place when the tool needs a wide bar.
+        let size = format!("{} × {}", d.base.w, d.base.h);
+        let size_w = self.width(&size, SMALL, false) + 4;
+        let left = w - 14 - 132 - 14 - size_w;
+        if left > x + 176 {
+            self.text_right(left, y, size_w, CTL, &size, SMALL, MUTED);
+        }
 
         if !a.input.is_null() {
+            self.hits.clear();
             let (x, y) = (w / 2 - 241, h / 2 - 132);
-            self.card(x, y, 482, 264, CARD, EDGE_HOVER);
-            self.text(
-                x + 20,
-                y + 10,
-                420,
-                36,
-                s(if d.selected.is_some() { 37 } else { 36 }),
-                16,
-                true,
-                FG,
+            round_argb(dc, self.r(x, y, 482, 264), self.u(18), 0xff00_0000 | PANEL, EDGE);
+            let title = s(if d.selected.is_some() { 37 } else { 36 });
+            self.text(x + 19, y + 10, 440, 32, title, 18, true, FG);
+            round_argb(dc, self.r(x + 12, y + 47, 458, 146), self.u(RADIUS), 0xff00_0000 | WELL, EDGE);
+            let fw = self.width(s(40), BODY, false) + 24;
+            self.btn(35, x + 12, y + 208, fw, 40, s(40), Look::Quiet);
+            self.btn(39, x + 220, y + 208, 118, 40, s(39), Look::Normal);
+            self.btn(40, x + 348, y + 208, 122, 40, s(38), Look::Primary);
+        } else if a.popup.is_none() && a.dialog.is_none() && d.drag.is_none() {
+            self.tooltip(&tips);
+        }
+    }
+    unsafe fn tooltip(&self, tips: &[(usize, String)]) {
+        let Some((id, r)) = self.hits.iter().rev().find(|(_, r)| r.inside(self.mouse)) else {
+            return;
+        };
+        let Some((_, text)) = tips.iter().find(|(n, _)| n == id) else {
+            return;
+        };
+        let (tw, th) = (self.u(self.width(text, SMALL, false) + 22), self.u(32));
+        let x = (r.0 + (r.2 - tw) / 2).clamp(self.u(6), (self.w - tw - self.u(6)).max(self.u(6)));
+        let y = if r.1 > self.h / 2 {
+            r.1 - th - self.u(14)
+        } else {
+            r.1 + r.3 + self.u(14)
+        };
+        let tip = R(x, y, tw, th);
+        round_argb(self.dc, tip, self.u(9), 0xff00_0000 | CONTROL, EDGE);
+        label(self.dc, tip, text, self.u(SMALL), false, FG, true);
+    }
+    /// Selection frame of an inserted image or text.
+    unsafe fn handles(&self, d: &Doc, m: &Mark, v: R) {
+        let dc = self.dc;
+        let (white, dark) = (0xffff_ffff, 0xff00_0000 | INK);
+        let sx = v.2 as f32 / d.base.w as f32;
+        let sy = v.3 as f32 / d.base.h as f32;
+        if m.tool == Tool::Image {
+            let b = m.bounds;
+            let at = |p: (f32, f32)| (v.0 as f32 + p.0 * sx, v.1 as f32 + p.1 * sy);
+            let (cx, cy) = at(m.center());
+            let (bw, bh) = (b.2 as f32 * sx, b.3 as f32 * sy);
+            frame(dc, cx, cy, bw, bh, m.angle, INK, 3.0);
+            frame(dc, cx, cy, bw, bh, m.angle, 0xffffff, 1.4);
+            let (hw, hh) = (b.2 as f32 / 2.0, b.3 as f32 / 2.0);
+            let reach = (b.2.max(b.3) as f32 * 0.08).clamp(24.0, 48.0);
+            let top = at(m.world_pt(0.0, -hh));
+            let knob = at(m.world_pt(0.0, -hh - reach));
+            line_f(dc, top.0, top.1, knob.0, knob.1, INK, 3.0);
+            line_f(dc, top.0, top.1, knob.0, knob.1, 0xffffff, 1.4);
+            let (kx, ky) = (knob.0.round() as i32, knob.1.round() as i32);
+            round_argb(dc, R(kx - 7, ky - 7, 15, 15), 7, white, dark);
+            for (lx, ly) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
+                let p = at(m.world_pt(lx, ly));
+                let (hx, hy) = (p.0.round() as i32, p.1.round() as i32);
+                round_argb(dc, R(hx - 5, hy - 5, 11, 11), 2, white, dark);
+            }
+        } else {
+            let b = m.bounds;
+            let r = R(
+                v.0 + b.0 * v.2 / d.base.w,
+                v.1 + b.1 * v.3 / d.base.h,
+                b.2 * v.2 / d.base.w,
+                b.3 * v.3 / d.base.h,
             );
-            self.btn(35, x + 18, y + 206, 182, 39, s(40), 0);
-            self.btn(39, x + 215, y + 206, 114, 39, s(39), 5);
-            self.pill_btn(40, x + 338, y + 206, 126, 39, s(38), 2, 9);
+            border(dc, R(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2), INK);
+            border(dc, r, 0xffffff);
+            round_argb(dc, R(r.0 + r.2 - 6, r.1 + r.3 - 6, 11, 11), 2, white, dark);
         }
     }
     unsafe fn popup(&mut self, p: &Popup) {
         let dc = self.dc;
-        let row_h = self.u(32).max(24);
+        let row_h = self.u(38).max(24);
         let pad = self.u(6);
         let max_vis = 8usize;
         let vis = p.items.len().min(max_vis);
@@ -946,8 +884,25 @@ impl Ui {
             return;
         }
         let full_h = vis as i32 * row_h + pad * 2;
-        let menu_w = p.anchor.2.max(self.u(168)).min(self.w - self.u(20));
-        let x = p.anchor.0.clamp(self.u(8), (self.w - menu_w - self.u(8)).max(self.u(8)));
+        // Grow to fit the longest entry instead of clipping it.
+        let widest = p
+            .items
+            .iter()
+            .map(|(_, t)| self.width(t, BODY, false))
+            .max()
+            .unwrap_or(0);
+        let menu_w = p
+            .anchor
+            .2
+            .max(self.u(widest + 66))
+            .min(self.w - self.u(20));
+        // Keep the menu flush with the edge of the control it belongs to.
+        let left = if p.anchor.0 > self.w / 2 {
+            p.anchor.0 + p.anchor.2 - menu_w
+        } else {
+            p.anchor.0
+        };
+        let x = left.clamp(self.u(8), (self.w - menu_w - self.u(8)).max(self.u(8)));
         let space_below = self.h - (p.anchor.1 + p.anchor.3) - self.u(8);
         let y = if space_below >= full_h || space_below >= p.anchor.1 - self.u(8) {
             (p.anchor.1 + p.anchor.3 + self.u(4)).min(self.h - full_h - self.u(8)).max(self.u(8))
@@ -961,22 +916,10 @@ impl Ui {
         let cur_h = ((full_h as f32 * ease).round() as i32).max(self.u(10));
         let cur_y = y - ((1.0 - ease) * self.u(6) as f32).round() as i32;
 
-        // Subtle outer drop shadow ring
-        round_argb(
-            dc,
-            R(x - 1, cur_y + 2, menu_w + 2, cur_h + 2),
-            self.u(12),
-            0x6600_0000,
-            0,
-        );
-        // Menu card
-        round_argb(
-            dc,
-            R(x, cur_y, menu_w, cur_h),
-            self.u(10),
-            0xf615_1a24,
-            EDGE_HOVER,
-        );
+        let below = R(x, cur_y + self.u(3), menu_w, cur_h);
+        round_argb(dc, below, self.u(14), 0x5000_0000, 0);
+        let card = R(x, cur_y, menu_w, cur_h);
+        round_argb(dc, card, self.u(14), 0xff00_0000 | TILE, EDGE);
 
         let saved = SaveDC(dc);
         IntersectClipRect(dc, x, cur_y + pad, x + menu_w, cur_y + cur_h - pad);
@@ -984,198 +927,81 @@ impl Ui {
         let has_scroll = p.items.len() > max_vis;
         let item_w = menu_w - pad * 2 - if has_scroll { self.u(8) } else { 0 };
         let start = (p.scroll as usize).min(p.items.len().saturating_sub(vis));
-        for (slot, (idx, (id, text))) in p
-            .items
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(vis)
-            .enumerate()
+        for (slot, (idx, (id, text))) in
+            p.items.iter().enumerate().skip(start).take(vis).enumerate()
         {
-            let iy = cur_y + pad + slot as i32 * row_h;
-            let ir = R(x + pad, iy, item_w, row_h);
-            let hover = t > 0.5 && ir.inside(self.mouse);
+            let r = R(x + pad, cur_y + pad + slot as i32 * row_h, item_w, row_h);
             let active = *id == p.active;
             if t > 0.35 {
-                self.hits.push((MENU_ITEM + idx, ir));
-            }
-            if active || hover {
-                round_argb(
-                    dc,
-                    ir,
-                    self.u(7),
-                    if active {
-                        0xff00_0000 | ACCENT_SOFT
-                    } else {
-                        0xff00_0000 | SURFACE_HOVER
-                    },
-                    if active { ACCENT_EDGE } else { 0 },
-                );
+                self.hits.push((MENU_ITEM + idx, r));
             }
             if active {
-                round_argb(
-                    dc,
-                    R(ir.0 + self.u(8), ir.1 + (row_h - self.u(6)) / 2, self.u(6), self.u(6)),
-                    self.u(3),
-                    0xff00_0000 | ACCENT,
-                    0,
-                );
+                self.panel(r, 9, ACCENT);
+            } else if t > 0.5 && r.inside(self.mouse) {
+                self.panel(r, 9, CONTROL_HOVER);
             }
-            let text_rc = R(
-                ir.0 + self.u(if active { 20 } else { 12 }),
-                ir.1,
-                ir.2 - self.u(if active { 26 } else { 18 }),
-                ir.3,
-            );
-            label(
-                dc,
-                text_rc,
-                text,
-                self.u(12),
-                active || hover,
-                if active { ACCENT } else { FG },
-                false,
-            );
+            let text_r = R(r.0 + self.u(10), r.1, r.2 - self.u(40), r.3);
+            label(dc, text_r, text, self.u(BODY), false, if active { FG } else { SOFT }, false);
+            if active {
+                let mark = R(r.0 + r.2 - self.u(28), r.1, self.u(18), r.3);
+                self.icon(mark, Icon::Check, 16, FG);
+            }
         }
-        // Thin scrollbar pill if list overflows
-        if has_scroll && p.items.len() > 0 {
-            let track_x = x + menu_w - pad - self.u(4);
-            let track_y = cur_y + pad + self.u(2);
+        if has_scroll {
             let track_h = (vis as i32 * row_h - self.u(4)).max(12);
             let thumb_h = ((track_h as f32 * vis as f32 / p.items.len() as f32).round() as i32)
                 .max(self.u(18));
             let max_s = (p.items.len() - vis).max(1) as f32;
-            let thumb_y =
-                track_y + ((track_h - thumb_h) as f32 * start as f32 / max_s).round() as i32;
-            round_argb(
-                dc,
-                R(track_x, track_y, self.u(3), track_h),
-                self.u(2),
-                0x22ff_ffff,
-                0,
+            let offset = ((track_h - thumb_h) as f32 * start as f32 / max_s).round() as i32;
+            let thumb = R(
+                x + menu_w - pad - self.u(4),
+                cur_y + pad + self.u(2) + offset,
+                self.u(3),
+                thumb_h,
             );
-            round_argb(
-                dc,
-                R(track_x, thumb_y, self.u(3), thumb_h),
-                self.u(2),
-                0x7734_d399,
-                0,
-            );
+            self.panel(thumb, 1, FAINT);
         }
         RestoreDC(dc, saved);
     }
     unsafe fn dialog(&mut self, dlg: &Dialog) {
         let dc = self.dc;
         self.hits.clear();
-        if let Some(shade) = Surface::new(1, 1) {
-            fill(shade.dc, R(0, 0, 1, 1), 0x05070b);
-            AlphaBlend(
-                dc,
-                0,
-                0,
-                self.w,
-                self.h,
-                shade.dc,
-                0,
-                0,
-                1,
-                1,
-                BLENDFUNCTION {
-                    BlendOp: 0,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: 190,
-                    AlphaFormat: 0,
-                },
-            );
-        }
-        let cw = self.u(420).min(self.w - self.u(32));
-        let ch = self.u(188);
+        self.shade(190);
+        let cw = self.u(480).min(self.w - self.u(32));
+        let pad = self.u(24);
+        // Measure the body off-screen so the card is only as tall as its text.
+        let probe = R(0, self.h * 2, cw - pad * 2, self.h);
+        let text_h = wrap_label(dc, probe, &dlg.body, self.u(BODY), false, SOFT);
+        let ch = self.u(62 + 26 + 40 + 22) + text_h;
         let cx = (self.w - cw) / 2;
         let cy = (self.h - ch) / 2;
-        let cr = R(cx, cy, cw, ch);
-        round_argb(dc, R(cx - 2, cy + 4, cw + 4, ch + 4), self.u(16), 0x6600_0000, 0);
-        round_argb(dc, cr, self.u(14), 0xff00_0000 | CARD, EDGE_HOVER);
+        round_argb(dc, R(cx, cy, cw, ch), self.u(18), 0xff00_0000 | PANEL, EDGE);
+        let title = R(cx + pad, cy + self.u(20), cw - pad * 2, self.u(32));
+        label(dc, title, &dlg.title, self.u(20), true, FG, false);
+        let body = R(cx + pad, cy + self.u(62), cw - pad * 2, text_h);
+        wrap_label(dc, body, &dlg.body, self.u(BODY), false, SOFT);
 
-        let accent = if dlg.kind == DialogKind::CloseDiscard {
-            REC_INK
+        let bh = self.u(40);
+        let by = cy + ch - bh - self.u(22);
+        let look = if dlg.kind == DialogKind::CloseDiscard {
+            Look::Danger
         } else {
-            ACCENT
+            Look::Primary
         };
-        round_argb(
-            dc,
-            R(cx + self.u(24), cy, cw - self.u(48), self.u(2).max(1)),
-            self.u(1),
-            0xcc00_0000 | accent,
-            0,
-        );
-        label(
-            dc,
-            R(cx + self.u(26), cy + self.u(22), cw - self.u(52), self.u(28)),
-            &dlg.title,
-            self.u(17),
-            true,
-            FG,
-            false,
-        );
-        label(
-            dc,
-            R(cx + self.u(26), cy + self.u(58), cw - self.u(52), self.u(48)),
-            &dlg.body,
-            self.u(13),
-            false,
-            SOFT,
-            false,
-        );
-        fill(
-            dc,
-            R(cx + self.u(26), cy + ch - self.u(70), cw - self.u(52), 1),
-            DIVIDER,
-        );
-
-        let bh = self.u(38);
-        let by = cy + ch - self.u(54);
+        let bw = self.u((self.width(&dlg.confirm, BODY, true) + 36).max(100));
+        let ok = R(cx + cw - pad - bw, by, bw, bh);
+        let ink = self.surface_btn(DIALOG_OK, ok, look);
+        label(dc, ok, &dlg.confirm, self.u(BODY), true, ink, true);
         if let Some(cancel) = &dlg.cancel {
-            let bw_ok = self.u(166);
-            let bw_cancel = self.u(116);
-            let r_ok = R(cx + cw - self.u(24) - bw_ok, by, bw_ok, bh);
-            let r_cancel = R(r_ok.0 - self.u(10) - bw_cancel, by, bw_cancel, bh);
-            self.hits.push((DIALOG_CANCEL, r_cancel));
-            self.hits.push((DIALOG_OK, r_ok));
-            let h_cancel = r_cancel.inside(self.mouse);
-            let h_ok = r_ok.inside(self.mouse);
-            round_argb(
-                dc,
-                r_cancel,
-                self.u(9),
-                0xff00_0000 | if h_cancel { SURFACE_HOVER } else { SURFACE },
-                if h_cancel { EDGE_HOVER } else { EDGE },
-            );
-            label(dc, r_cancel, cancel, self.u(13), true, FG, true);
-            round_argb(
-                dc,
-                r_ok,
-                self.u(9),
-                0xff00_0000 | if h_ok { 0x471f24 } else { REC_SOFT },
-                REC_EDGE,
-            );
-            label(dc, r_ok, &dlg.confirm, self.u(13), true, REC_INK, true);
-        } else {
-            let bw = self.u(120);
-            let r_ok = R(cx + cw - self.u(24) - bw, by, bw, bh);
-            self.hits.push((DIALOG_OK, r_ok));
-            let h_ok = r_ok.inside(self.mouse);
-            round_argb(
-                dc,
-                r_ok,
-                self.u(9),
-                0xff00_0000 | if h_ok { ACCENT_HOVER } else { ACCENT },
-                0,
-            );
-            label(dc, r_ok, &dlg.confirm, self.u(13), true, DARK, true);
+            let bw = self.u((self.width(cancel, BODY, false) + 36).max(100));
+            let r = R(ok.0 - self.u(8) - bw, by, bw, bh);
+            let ink = self.surface_btn(DIALOG_CANCEL, r, Look::Normal);
+            label(dc, r, cancel, self.u(BODY), false, ink, true);
         }
     }
 }
 pub unsafe fn paint(a: &mut App, dc: HDC) {
+    JAPANESE.store(a.cfg.lang == 4, std::sync::atomic::Ordering::Relaxed);
     let (w, h) = a.size;
     let Some(buf) = a
         .back
@@ -1210,7 +1036,6 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
     }
     a.hits = ui.hits;
     buf.draw(dc, R(0, 0, w, h));
-    if a.mode != Mode::Settings {
-        a.back = Some(buf);
-    }
+    // Always reuse the backbuffer across all modes to eliminate hover/animation stutter.
+    a.back = Some(buf);
 }

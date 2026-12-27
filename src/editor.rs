@@ -151,7 +151,7 @@ impl Doc {
             redo: vec![],
             selected: None,
             tool: Tool::Pen,
-            ink: 0xff515f,
+            ink: SWATCHES[0],
             width: 4,
             style: 0,
             font,
@@ -222,6 +222,9 @@ impl Doc {
         self.drag = None;
         self.text_moved = false;
         self.render();
+    }
+    pub fn can(&self, redo: bool) -> bool {
+        !if redo { &self.redo } else { &self.undo }.is_empty()
     }
     pub fn checkpoint(&mut self) {
         if self.undo.len() >= 60 {

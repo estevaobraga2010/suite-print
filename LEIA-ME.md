@@ -14,9 +14,9 @@ A versão portátil usa a subpasta **Capturas** ao lado do executável. A versã
 
 O Suite Print 2.1.2 usa NVIDIA NVENC para gerar vídeo H.264 com áudio AAC estéreo em MP4. É preciso ter uma GPU NVIDIA com NVENC e driver compatível. Se a inicialização falhar, o programa avisa. Não há troca automática para um codificador de software. Na versão portátil, mantenha a pasta **Media** ao lado de **Suite Print.exe**. O instalador já inclui os arquivos.
 
-Clique no **lápis** ao lado do atalho de **Gravação**, **Replay** ou **Clipe**. Pressione a nova combinação ou use os botões e a lista de teclas. Selecione **Salvar atalho** ou pressione **Enter**. Para desfazer a edição, pressione **Esc**. Para voltar ao atalho original daquela função, clique em **Padrão** e salve.
+Clique no atalho exibido à direita de **Gravar**, **Ativar replay** ou **Salvar clipe**. Pressione a nova combinação ou use os botões e a lista de teclas. Selecione **Salvar atalho** ou pressione **Enter**. Para desfazer a edição, pressione **Esc**. Para voltar ao atalho original daquela função, clique em **Padrão** e salve.
 
-As teclas de função e PrtSc podem ser usadas sozinhas. Combine letras, números ou teclas do teclado numérico com Ctrl, Alt ou Shift. Se a combinação estiver em uso, o aplicativo preserva a anterior. Um ponto de exclamação indica que o Windows não liberou o atalho ao abrir o programa.
+As teclas de função e PrtSc podem ser usadas sozinhas. Combine letras, números ou teclas do teclado numérico com Ctrl, Alt ou Shift. Se a combinação estiver em uso, o aplicativo preserva a anterior. O atalho em amarelo indica que o Windows não liberou o atalho ao abrir o programa.
 
 | Atalho global padrão | Função |
 | --- | --- |
@@ -33,7 +33,7 @@ Os modos podem funcionar juntos e compartilham uma sessão de codificação. Par
 - O vídeo inclui a **tela 1 inteira**, inclusive notificações e outras janelas que ficarem visíveis. A saída é 16:9, esticando quadros 4:3 sem adicionar barras. Se o próprio jogo já desenhar barras dentro da imagem, elas estarão no vídeo. Para evitar mudanças de modo no início, comece com o jogo já em tela cheia. O aplicativo usa duplicação da tela do Windows. Conteúdo protegido ou drivers incompatíveis podem impedir a captura.
 - **Desktop inteiro** usa a saída de áudio padrão do Windows, sem microfone.
 - Em **Selecionar jogo**, escolha o executável em execução, por exemplo **cs2.exe**. Outra opção é escolher **Só o jogo** com **Jogo em foco** e ligar a gravação ou o replay pelo atalho enquanto o jogo estiver em primeiro plano. O som fica vinculado àquele processo e seus filhos. Isso não limita a imagem à janela do jogo. Ao encerrar o processo, a gravação e o replay param. Se reiniciar o jogo, selecione o processo novamente.
-- Para mudar as opções, primeiro desligue a gravação e o replay. Clique nas opções para alternar 1080p ou 720p, 60 ou 30 FPS e 6, 12, 18 ou 24 Mb/s. O padrão inicial é 1080p60 a 12 Mb/s, com 30 segundos de replay. A taxa e a duração determinam o consumo de memória. Em resolução nativa, a imagem segue diretamente do DirectX para o NVENC. Quando o tamanho muda, o redimensionamento usa CPU e a codificação continua na GPU.
+- Para mudar as opções, primeiro desligue a gravação e o replay. Escolha resolução, quadros por segundo, bitrate, formato e modo de taxa na seção **Vídeo**. Clique no nome de um ajuste para ver a explicação. O padrão inicial é 1080p60 a 12 Mb/s, com 30 segundos de replay. A taxa e a duração determinam o consumo de memória. Em resolução nativa, a imagem segue diretamente do DirectX para o NVENC. Quando o tamanho muda, o redimensionamento usa CPU e a codificação continua na GPU.
 - **Vídeos** abre a pasta de saída, localizada em **Videos** ao lado do executável portátil ou em **Vídeos\Suite Print** na edição instalada. Os arquivos ficam locais, sujeitos à sincronização que você configurar no Windows.
 - Se um atalho estiver ocupado, use os botões ou o menu da bandeja. O Suite Print não altera as teclas de outros aplicativos.
 
@@ -50,7 +50,7 @@ Os modos podem funcionar juntos e compartilham uma sessão de codificação. Par
 
 ## Desenvolvimento
 
-- `src` contém o aplicativo, o empacotador de ícones e os testes de captura. `assets` contém o ícone. `setup` contém o assistente de instalação. `target` contém as saídas geradas pelo Cargo.
+- `src` contém o aplicativo, o empacotador de ícones e os testes de captura. `assets` contém o ícone, gerado por `node tools/icon.mjs`, e a fonte Inter (licença SIL OFL 1.1, em `assets\fonts\LICENSE.txt`), embutida no executável. `CLAUDE.md` traz as orientações de desenvolvimento e design. `setup` contém o assistente de instalação. `target` contém as saídas geradas pelo Cargo.
 - Rode `Build.ps1` no PowerShell com Rust estável x86_64 para Windows e .NET Framework 4.x. Use `-Offline` se as dependências do Cargo já estiverem em cache. O script executa os testes locais, gera o executável e o instalador e compara o SHA-256 do aplicativo com o conteúdo do instalador.
 - O teste interativo `cargo test --bin suiteprint live_game_window -- --ignored --nocapture` exibe uma janela sintética em tela cheia. Ele deve ser executado em um desktop desbloqueado. Um jogo em tela cheia exclusiva requer validação adicional no jogo.
 - `tests\Installer.ps1` simula instalação e atualização a partir da versão anterior, com uma chave temporária de teste no Registro. Ele espera encontrar o executável antigo na pasta pai.

@@ -30,6 +30,7 @@ unsafe fn graphics() -> usize {
         ..zeroed()
     };
     assert_eq!(gp::GdiplusStartup(&mut token, &init, null_mut()), 0);
+    load_fonts();
     token
 }
 #[test]
@@ -123,7 +124,7 @@ fn render_ui() {
             if a.hot != 0 {
                 UnregisterHotKey(null_mut(), a.hot);
             }
-            a.size = (994, 660);
+            a.size = (ui::W, ui::H);
             a.studio.lang = 1;
             let test_hwnd = CreateWindowExW(
                 0,
@@ -132,8 +133,8 @@ fn render_ui() {
                 WS_POPUP,
                 0,
                 0,
-                994,
-                660,
+                1140,
+                760,
                 null_mut(),
                 null_mut(),
                 GetModuleHandleW(null()),
@@ -147,13 +148,35 @@ fn render_ui() {
             a.mods = 6;
             a.status = "Atalho ativo: Ctrl + Shift + S".into();
             a.error = false;
-            let panel = Surface::new(994, 660).unwrap();
+            let panel = Surface::new(ui::W, ui::H).unwrap();
             ui::paint(&mut a, panel.dc);
             fs::create_dir_all("target/qa").unwrap();
             assert!(panel.save(Path::new("target/qa/settings.png")));
-            for (i, x) in [110, 430, 750].into_iter().enumerate() {
-                assert_eq!(a.hit((x, 155)), EDIT_KEY + i);
+            for (i, y) in [204, 278, 352].into_iter().enumerate() {
+                assert_eq!(a.hit((330, y)), EDIT_KEY + i);
+                assert_eq!(a.hit((80, y)), REC + i);
             }
+            // Every control that existed before the redesign must stay reachable.
+            for id in [
+                1, 2, 4, 8, 9, 10, 11, 12, 13, 49, FOLDER, GAME, AUDIO, SIZE, FPS, RATE, LENGTH,
+                LESS, MORE, CODEC, RC,
+            ]
+            .into_iter()
+            .chain(HELP_BASE..=HELP_LAST)
+            {
+                let r = a.hits.iter().find(|(n, _)| *n == id).expect("control").1;
+                assert!(r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= ui::W && r.1 + r.3 <= ui::H);
+                assert_eq!(a.hit((r.0 + r.2 / 2, r.1 + r.3 / 2)), id);
+            }
+            // Longest labels, live readouts and an error, in every language.
+            (a.studio.rec, a.studio.replay, a.studio.buffered) = (true, true, 12);
+            for lang in [1, 0, 2, 3, 4] {
+                (a.studio.lang, a.cfg.lang) = (lang, lang);
+                ui::paint(&mut a, panel.dc);
+                assert!(panel.save(Path::new(&format!("target/qa/live-{lang}.png"))));
+            }
+            (a.studio.rec, a.studio.replay, a.studio.buffered) = (false, false, 0);
+            (a.studio.lang, a.cfg.lang) = (1, 1);
             // Custom animated dropdown preview
             if let Some((items, active)) = a.studio.menu_data(SIZE) {
                 a.open_popup(SIZE, items, active);
@@ -166,19 +189,19 @@ fn render_ui() {
             }
             // Custom dark dialog preview
             a.dialog = Some(Dialog {
-                title: "Suite Print".into(),
-                body: a.cfg.s(46).into(),
-                confirm: "Fechar sem salvar".into(),
-                cancel: Some("Cancelar".into()),
-                kind: DialogKind::CloseDiscard,
+                title: "Bitrate (qualidade)".into(),
+                body: "É a quantidade de dados gravada a cada segundo.\nQuanto maior o valor, mais nítido fica o vídeo em cenas rápidas.".into(),
+                confirm: "Entendi".into(),
+                cancel: None,
+                kind: DialogKind::Info,
             });
             ui::paint(&mut a, panel.dc);
             assert!(panel.save(Path::new("target/qa/dialog.png")));
             a.dialog = None;
             a.studio.hot.begin(1);
             ui::paint(&mut a, panel.dc);
-            assert_eq!(a.hit((110, 155)), 0);
-            assert_eq!(a.hit((602, 439)), KEY_SAVE);
+            assert_eq!(a.hit((80, 204)), 0);
+            assert_eq!(a.hit((720, 536)), KEY_SAVE);
             assert!(panel.save(Path::new("target/qa/shortcut.png")));
             a.studio.hot.draft = None;
             a.studio.hot.release(test_hwnd);
@@ -200,6 +223,19 @@ fn render_ui() {
                     .count(),
                 0
             );
+            a.size = (960, 600);
+            let mut shot = Surface::new(960, 600).unwrap();
+            shot.pixels().fill(0xd8dde2);
+            a.shot = Some(shot);
+            let select = Surface::new(960, 600).unwrap();
+            a.mouse = (0, 0);
+            ui::paint(&mut a, select.dc);
+            assert!(select.save(Path::new("target/qa/select-hint.png")));
+            a.anchor = Some((220, 140));
+            a.mouse = (720, 430);
+            ui::paint(&mut a, select.dc);
+            assert!(select.save(Path::new("target/qa/select-drag.png")));
+            a.anchor = None;
             a.shot = None;
             a.size = (1050, 630);
             a.mode = Mode::Editor;
@@ -212,8 +248,37 @@ fn render_ui() {
             doc.finish();
             a.doc = Some(doc);
             let editor = Surface::new(1050, 630).unwrap();
+            a.mouse = (84, 32);
             ui::paint(&mut a, editor.dc);
             assert!(editor.save(Path::new("target/qa/editor.png")));
+            // Narrowest logical width: both bars must fit without overlapping.
+            a.size = (890, 500);
+            for tool in [Tool::Pen, Tool::Text] {
+                a.doc.as_mut().unwrap().set(tool);
+                let narrow = Surface::new(890, 500).unwrap();
+                ui::paint(&mut a, narrow.dc);
+                for (i, (m, p)) in a.hits.iter().enumerate() {
+                    for (n, q) in &a.hits[i + 1..] {
+                        let apart = p.0 + p.2 <= q.0
+                            || q.0 + q.2 <= p.0
+                            || p.1 + p.3 <= q.1
+                            || q.1 + q.3 <= p.1;
+                        assert!(apart, "{m} overlaps {n}");
+                    }
+                }
+                assert!(narrow.save(Path::new("target/qa/editor-narrow.png")));
+            }
+            a.size = (1050, 630);
+            a.dialog = Some(Dialog {
+                title: "Suite Print".into(),
+                body: a.cfg.s(46).into(),
+                confirm: "Fechar sem salvar".into(),
+                cancel: Some(a.cfg.s(39).into()),
+                kind: DialogKind::CloseDiscard,
+            });
+            ui::paint(&mut a, editor.dc);
+            assert!(editor.save(Path::new("target/qa/discard.png")));
+            a.dialog = None;
             // Preview inserted rotated image with dotted border + handles
             if let Some(im) = Image::open(Path::new("target/qa/roundtrip.png")) {
                 if let Some(doc) = a.doc.as_mut() {
@@ -319,7 +384,25 @@ fn live_game_window() {
                 "DXGI {}x{} -> {}x{}; focus and color OK",
                 b.2, b.3, im.w, im.h
             );
+            doc.set(Tool::Text);
             doc.dirty = false;
+            a.begin_text((40, 40));
+            SetWindowTextW(a.input, wide("Texto de exemplo").as_ptr());
+            a.redraw();
+        });
+        UpdateWindow(hwnd);
+        APP.with(|s| {
+            let mut state = s.borrow_mut();
+            let a = state.as_mut().unwrap();
+            RedrawWindow(a.input, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+            let view = Surface::new(a.size.0, a.size.1).unwrap();
+            let dc = GetDC(hwnd);
+            BitBlt(view.dc, 0, 0, view.w, view.h, dc, 0, 0, SRCCOPY);
+            ReleaseDC(hwnd, dc);
+            fs::create_dir_all("target/qa").unwrap();
+            assert!(view.save(Path::new("target/qa/text-input.png")));
+            a.end_text(false);
+            assert!(!a.doc.as_ref().unwrap().dirty);
         });
         DestroyWindow(dummy);
         SendMessageW(hwnd, WM_CLOSE, 0, 0);

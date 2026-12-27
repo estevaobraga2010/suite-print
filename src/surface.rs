@@ -308,36 +308,89 @@ pub unsafe fn replay_icon(dc: HDC, cx: f32, cy: f32, radius: f32, ink: u32, stro
     }
     gp::GdipSetSmoothingMode(g, 4);
     gp::GdipSetPixelOffsetMode(g, 4);
+    // Exact Lucide "history" (replay) geometry normalized to a 24x24 grid centered at (12,12).
+    let s = radius / 9.0;
+    let ox = cx - 12.0 * s;
+    let oy = cy - 12.0 * s;
     let mut pen = null_mut();
     if gp::GdipCreatePen1(0xff00_0000 | ink, stroke, 2, &mut pen) == 0 {
-        gp::GdipSetPenStartCap(pen, 2);
+        gp::GdipSetPenStartCap(pen, 2); // round cap
         gp::GdipSetPenEndCap(pen, 2);
-        gp::GdipSetPenLineJoin(pen, 2);
-        // Clean 285-degree clockwise arc starting at 215° (upper-left gap for arrow).
-        let d = radius * 2.0;
-        gp::GdipDrawArc(g, pen, cx - radius, cy - radius, d, d, 215.0, -285.0);
-        // Arrowhead at the 215° start pointing upward-left along the tangent.
-        let a = 215.0_f32.to_radians();
-        let ax = cx + radius * a.cos();
-        let ay = cy + radius * a.sin();
+        gp::GdipSetPenLineJoin(pen, 2); // round join
+        // Main circular arc: start at (3, 12) = 180°, sweep counter-clockwise to (3, 8) ≈ 206°.
+        // In GDI+ (+y down), negative sweep goes counter-clockwise: 180 -> 90 -> 0 -> 270 -> 206.
+        gp::GdipDrawArc(
+            g,
+            pen,
+            cx - radius,
+            cy - radius,
+            radius * 2.0,
+            radius * 2.0,
+            180.0,
+            -334.0,
+        );
+        // L-shaped arrow corner at (3, 8): M3 3 v5 h5
         let arrow = [
-            gp::PointF { X: ax - 0.5, Y: ay - radius * 0.56 },
-            gp::PointF { X: ax, Y: ay },
-            gp::PointF { X: ax + radius * 0.56, Y: ay + 0.5 },
+            gp::PointF { X: ox + 3.0 * s, Y: oy + 3.0 * s },
+            gp::PointF { X: ox + 3.0 * s, Y: oy + 8.0 * s },
+            gp::PointF { X: ox + 8.0 * s, Y: oy + 8.0 * s },
         ];
         gp::GdipDrawLines(g, pen, arrow.as_ptr(), 3);
-        // Centered clock hands.
+        // Clock hands: M12 7 v5 l4 2
         let hands = [
-            gp::PointF { X: cx, Y: cy - radius * 0.44 },
-            gp::PointF { X: cx, Y: cy },
-            gp::PointF { X: cx + radius * 0.34, Y: cy + radius * 0.24 },
+            gp::PointF { X: ox + 12.0 * s, Y: oy + 7.0 * s },
+            gp::PointF { X: ox + 12.0 * s, Y: oy + 12.0 * s },
+            gp::PointF { X: ox + 16.0 * s, Y: oy + 14.0 * s },
         ];
         gp::GdipDrawLines(g, pen, hands.as_ptr(), 3);
         gp::GdipDeletePen(pen);
     }
     gp::GdipDeleteGraphics(g);
 }
-pub unsafe fn dashed_box(
+const INTER: [(&str, i32, &[u8]); 2] = [
+    ("Inter SemiBold", 600, include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
+    ("Inter ExtraBold", 800, include_bytes!("../assets/fonts/Inter-ExtraBold.ttf")),
+];
+/// Makes the embedded Inter weights available to this process only.
+pub unsafe fn load_fonts() {
+    for (_, _, data) in INTER {
+        let count = 0u32;
+        AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, null(), &count);
+    }
+}
+/// Set by the painter: Japanese and Chinese share characters but not fonts.
+pub static JAPANESE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Interface font for `s`. The caller deletes it.
+pub unsafe fn ui_font(size: i32, bold: bool, s: &str) -> HFONT {
+    let (mut name, mut weight, _) = INTER[bold as usize];
+    // Inter has no Chinese or Japanese glyphs and GDI would fall back to an
+    // old bitmap font, so name the Windows interface fonts explicitly.
+    if s.chars().any(|c| c >= '\u{2e80}') {
+        let japanese = JAPANESE.load(std::sync::atomic::Ordering::Relaxed);
+        name = if japanese { "Yu Gothic UI" } else { "Microsoft YaHei UI" };
+        weight = 700;
+    }
+    CreateFontW(
+        -size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(name).as_ptr(),
+    )
+}
+/// Draws wrapped text and returns the height it needs.
+pub unsafe fn wrap_label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32) -> i32 {
+    let font = ui_font(size, bold, s);
+    let old = SelectObject(dc, font);
+    SetTextColor(dc, bgr(c));
+    SetBkMode(dc, TRANSPARENT as _);
+    let format = DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX;
+    let text = wide(s);
+    let mut need = r.win();
+    DrawTextW(dc, text.as_ptr(), -1, &mut need, format | DT_CALCRECT);
+    DrawTextW(dc, text.as_ptr(), -1, &mut r.win(), format);
+    SelectObject(dc, old);
+    DeleteObject(font);
+    need.bottom - need.top
+}
+/// Outline of a rectangle rotated around its centre.
+pub unsafe fn frame(
     dc: HDC,
     cx: f32,
     cy: f32,
@@ -354,7 +407,6 @@ pub unsafe fn dashed_box(
     gp::GdipSetSmoothingMode(g, 4);
     let mut pen = null_mut();
     if gp::GdipCreatePen1(0xff00_0000 | ink, stroke, 2, &mut pen) == 0 {
-        gp::GdipSetPenDashStyle(pen, 2); // DashStyleDot
         let mut state = 0u32;
         if angle_deg.abs() > 0.01 && gp::GdipSaveGraphics(g, &mut state) == 0 {
             gp::GdipTranslateWorldTransform(g, cx, cy, 0);
@@ -395,28 +447,82 @@ pub unsafe fn border(dc: HDC, r: R, c: u32) {
     FrameRect(dc, &r.win(), b);
     DeleteObject(b);
 }
-pub unsafe fn label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, center: bool) {
-    let name = if bold {
-        "Segoe UI Semibold"
-    } else {
-        "Segoe UI"
+/// Vector icon primitives on a 24x24 grid.
+pub enum Shape<'a> {
+    Line(&'a [(f32, f32)]),
+    Fill(&'a [(f32, f32)]),
+    Ring(f32, f32, f32),
+    Dot(f32, f32, f32),
+}
+pub unsafe fn glyph(dc: HDC, x: f32, y: f32, size: f32, shapes: &[Shape], ink: u32, stroke: f32) {
+    let mut g = null_mut();
+    if gp::GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    gp::GdipSetSmoothingMode(g, 4);
+    gp::GdipSetPixelOffsetMode(g, 4);
+    let k = size / 24.0;
+    let argb = 0xff00_0000 | ink;
+    let map = |pts: &[(f32, f32)]| -> Vec<gp::PointF> {
+        pts.iter()
+            .map(|p| gp::PointF { X: x + p.0 * k, Y: y + p.1 * k })
+            .collect()
     };
-    let font = CreateFontW(
-        -size,
-        0,
-        0,
-        0,
-        if bold { 600 } else { 400 },
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        wide(name).as_ptr(),
-    );
+    let mut pen = null_mut();
+    let mut brush = null_mut();
+    if gp::GdipCreatePen1(argb, stroke, 2, &mut pen) == 0 {
+        gp::GdipSetPenStartCap(pen, 2);
+        gp::GdipSetPenEndCap(pen, 2);
+        gp::GdipSetPenLineJoin(pen, 2);
+        if gp::GdipCreateSolidFill(argb, &mut brush) == 0 {
+            for shape in shapes {
+                match *shape {
+                    Shape::Line(pts) => {
+                        let p = map(pts);
+                        gp::GdipDrawLines(g, pen, p.as_ptr(), p.len() as i32);
+                    }
+                    Shape::Fill(pts) => {
+                        let p = map(pts);
+                        gp::GdipFillPolygon(g, brush.cast(), p.as_ptr(), p.len() as i32, 0);
+                    }
+                    Shape::Ring(cx, cy, r) => {
+                        let d = r * 2.0 * k;
+                        gp::GdipDrawEllipse(g, pen, x + (cx - r) * k, y + (cy - r) * k, d, d);
+                    }
+                    Shape::Dot(cx, cy, r) => {
+                        let d = r * 2.0 * k;
+                        gp::GdipFillEllipse(
+                            g,
+                            brush.cast(),
+                            x + (cx - r) * k,
+                            y + (cy - r) * k,
+                            d,
+                            d,
+                        );
+                    }
+                }
+            }
+            gp::GdipDeleteBrush(brush.cast());
+        }
+        gp::GdipDeletePen(pen);
+    }
+    gp::GdipDeleteGraphics(g);
+}
+pub unsafe fn text_width(dc: HDC, s: &str, size: i32, bold: bool) -> i32 {
+    let font = ui_font(size, bold, s);
+    let old = SelectObject(dc, font);
+    let text = wide(s);
+    let mut out: SIZE = zeroed();
+    GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut out);
+    SelectObject(dc, old);
+    DeleteObject(font);
+    out.cx
+}
+pub unsafe fn label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, center: bool) {
+    label_at(dc, r, s, size, bold, c, if center { DT_CENTER } else { 0 })
+}
+pub unsafe fn label_at(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, align: u32) {
+    let font = ui_font(size, bold, s);
     let old = SelectObject(dc, font);
     SetTextColor(dc, bgr(c));
     SetBkMode(dc, TRANSPARENT as _);
@@ -429,7 +535,7 @@ pub unsafe fn label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, cente
             | DT_VCENTER
             | DT_NOPREFIX
             | DT_END_ELLIPSIS
-            | if center { DT_CENTER } else { 0 },
+            | align,
     );
     SelectObject(dc, old);
     DeleteObject(font);
