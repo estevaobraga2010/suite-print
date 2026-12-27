@@ -187,6 +187,7 @@ fn tray_menu() {
             for lang in 0..5 {
                 (a.studio.lang, a.cfg.lang) = (lang, lang);
                 (a.studio.rec, a.studio.replay) = (lang == 2, lang > 0);
+                a.studio.mic.on = lang % 2 == 1;
                 let mut t = ui::Tray::new(&a, (1700, 1060), work, 1.);
                 for i in 0..40 {
                     let mut s = t.frame().expect("open");
@@ -412,6 +413,240 @@ fn click_picks_any_tool() {
         gp::GdiplusShutdown(token);
     }
 }
+/// The switch works from the window and during a session, and is remembered.
+#[test]
+fn microphone_switch() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            let dir = std::env::current_dir().unwrap().join(format!("target/qa/mic-{}", std::process::id()));
+            a.cfg.dir = dir.clone();
+            (a.size, a.studio.mic.on, a.studio.mic.device) = ((ui::W, ui::H), false, None);
+            let screen = Surface::new(ui::W, ui::H).unwrap();
+            ui::paint(&mut a, screen.dc);
+            let r = a.hits.iter().find(|h| h.0 == MIC).unwrap().1;
+            for on in [true, false, true] {
+                a.mouse_event(WM_LBUTTONDOWN, (r.0 + 5, r.1 + 5));
+                a.mouse_event(WM_LBUTTONUP, (r.0 + 5, r.1 + 5));
+                assert_eq!(a.studio.mic.on, on);
+                let saved = fs::read_to_string(dir.join("mic.txt")).unwrap();
+                assert!(saved.starts_with(if on { "1" } else { "0" }));
+            }
+            // From the tray, as the message the menu sends.
+            a.event(ui::PICK, MIC, 0);
+            assert!(!a.studio.mic.on && !a.studio.bad);
+            a.action(MICS);
+            assert_eq!(a.popup.as_ref().unwrap().items[0].1, a.studio.s(42));
+            a.apply_popup(0);
+            assert!(a.studio.mic.device.is_none() && a.popup.is_none());
+            fs::remove_file(dir.join("mic.txt")).unwrap();
+            fs::remove_dir(dir).unwrap();
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// A trembling circle comes out round, the same size and with its ends in place.
+#[test]
+fn brush_smoothing() {
+    let circle = |shake: f32| -> Vec<(f32, f32)> {
+        (0..=314)
+            .map(|i| {
+                let a = i as f32 / 50.;
+                // Tremor of 14 pixels per wave, on a circle of radius 100.
+                let r = 100. + shake * (i as f32 * 0.9).sin();
+                (r * a.cos(), r * a.sin())
+            })
+            .collect()
+    };
+    let spread = |points: &[(f32, f32)]| {
+        let r: Vec<f32> = points[30..points.len() - 30].iter().map(|p| p.0.hypot(p.1)).collect();
+        let mean = r.iter().sum::<f32>() / r.len() as f32;
+        (mean, r.iter().map(|v| (v - mean).abs()).fold(0., f32::max))
+    };
+    let raw = circle(3.);
+    assert!(spread(&raw).1 > 2.9);
+    for (level, reach) in [2.25, 4.5, 10.].into_iter().enumerate() {
+        let out = draw::smooth(&raw, reach);
+        let (mean, off) = spread(&out);
+        println!("level {}: radius {mean:.2}, tremor {off:.2}", level + 1);
+        // Near the ends the window is short, so a little is left there.
+        assert!((mean - 100.).abs() < 1. && off < 0.8);
+        assert_eq!((out[0], out[out.len() - 1]), (raw[0], raw[raw.len() - 1]));
+    }
+
+    assert_eq!(draw::smooth(&raw, 0.), raw);
+}
+/// Drawings, arrows and rectangles through the mouse, as a person uses them.
+#[test]
+fn drawings_are_objects() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            (a.studio.lang, a.cfg.lang) = (1, 1);
+            a.mode = Mode::Editor;
+            a.size = (1050, 630);
+            let image = Surface::new(980, 454).unwrap();
+            fill(image.dc, R(0, 0, 980, 454), 0x284453);
+            a.doc = Doc::new(image);
+            let v = a.doc.as_ref().unwrap().view(a.area());
+            assert_eq!((v.2, v.3), (980, 454), "one pixel for each one");
+            let at = |p: P| (v.0 + p.0, v.1 + p.1);
+            let drag = |a: &mut App, points: &[P]| {
+                a.mouse_event(WM_LBUTTONDOWN, at(points[0]));
+                for p in &points[1..] {
+                    a.mouse_event(WM_MOUSEMOVE, at(*p));
+                }
+                a.mouse_event(WM_LBUTTONUP, at(*points.last().unwrap()));
+            };
+            let screen = Surface::new(1050, 630).unwrap();
+            fs::create_dir_all("target/qa").unwrap();
+            let shot = |a: &mut App, name: &str| {
+                ui::paint(a, screen.dc);
+                assert!(screen.save(Path::new(&format!("target/qa/draw-{name}.png"))));
+            };
+            macro_rules! d { () => { a.doc.as_mut().unwrap() }; }
+            let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32| -> Vec<P> {
+                (0..=60)
+                    .map(|i| {
+                        let t = (from + (to - from) * i as f32 / 60.).to_radians();
+                        let r = r + if i % 2 == 0 { 2. } else { -2. };
+                        ((cx + r * t.cos()) as i32, (cy + r * t.sin()) as i32)
+                    })
+                    .collect()
+            };
+            // The same shaky face without and with smoothing.
+            for (x, level) in [(170., 0), (420., 2)] {
+                d!().smoothing = level;
+                drag(&mut a, &arc(x, 200., 100., 0., 360.));
+                drag(&mut a, &arc(x - 35., 170., 12., 0., 360.));
+                drag(&mut a, &arc(x + 35., 170., 12., 0., 360.));
+                drag(&mut a, &arc(x, 200., 60., 20., 160.));
+                // Another tool in between, so that the next face is on its own.
+                a.action(21);
+                a.action(20);
+            }
+            assert_eq!(d!().layers.len(), 2, "each face is one drawing");
+            assert_eq!(d!().layers[1].strokes.len(), 4);
+            // Undo still goes one line at a time.
+            d!().history(false);
+            assert_eq!(d!().layers[1].strokes.len(), 3);
+            d!().history(true);
+            assert_eq!(d!().layers[1].strokes.len(), 4);
+            a.action(21);
+            drag(&mut a, &[(600, 300), (760, 200)]);
+            d!().style = 1;
+            drag(&mut a, &[(600, 400), (760, 400)]);
+            a.action(22);
+            drag(&mut a, &[(800, 100), (950, 200)]);
+            d!().style = 2;
+            drag(&mut a, &[(800, 240), (950, 300)]);
+            d!().style = 1;
+            drag(&mut a, &[(800, 340), (950, 400)]);
+            assert_eq!(d!().layers.len(), 7);
+            shot(&mut a, "all");
+
+            // From the text tool, a click on the arrow edits the arrow.
+            a.action(24);
+            drag(&mut a, &[(680, 250)]);
+            assert!(d!().tool == Tool::Arrow && d!().selected == Some(2) && a.input.is_null());
+            shot(&mut a, "arrow");
+            // Text can be written over a filled rectangle; its edge still selects it.
+            d!().set(Tool::Text);
+            assert!(d!().top((875, 370)).is_none() && d!().top((800, 370)).is_some());
+            drag(&mut a, &[(680, 250)]);
+            // Its head can be taken elsewhere, and then the whole arrow.
+            drag(&mut a, &[(760, 200), (740, 120)]);
+            assert_eq!(d!().layers[2].points, vec![(600, 300), (740, 120)]);
+            drag(&mut a, &[(670, 210), (690, 180)]);
+            assert_eq!(d!().layers[2].points, vec![(620, 270), (760, 90)]);
+            assert_eq!(d!().layers.len(), 7, "nothing was drawn meanwhile");
+            // From the text tool, a drawing can be dragged at once, as one.
+            a.action(24);
+            let before = d!().layers[1].bounds;
+            drag(&mut a, &[(520, 200), (530, 170), (540, 140)]);
+            assert!(d!().tool == Tool::Pen && d!().selected == Some(1));
+            let now = d!().layers[1].bounds;
+            assert_eq!((now.0 - before.0, now.1 - before.1, now.2), (20, -60, before.2));
+            shot(&mut a, "face");
+            // The corner makes it larger; the bar changes its colour and width.
+            let b = now;
+            drag(&mut a, &[(b.0 + b.2, b.1 + b.3), (b.0 + b.2 + 25, b.1 + b.3 + 25)]);
+            assert!(d!().layers[1].bounds.2 > b.2 + 30);
+            a.action(71);
+            a.action(34);
+            let look: Vec<_> = d!().layers[1].strokes.iter().map(|s| (s.ink, s.width)).collect();
+            assert_eq!(look, vec![(SWATCHES[1], 5); 4]);
+            // A click outside lets go without leaving a dot.
+            drag(&mut a, &[(700, 440)]);
+            assert!(d!().selected.is_none() && d!().layers.len() == 7);
+            // With the brush, a line that starts over a drawing is still a line.
+            drag(&mut a, &[(170, 100), (170, 130), (175, 160)]);
+            assert!(d!().selected.is_none());
+
+            // The eraser cuts only where it goes, in one step to undo, even if
+            // the mouse jumps over the line.
+            let layers = d!().layers.len();
+            let lines = d!().layers[0].strokes.len();
+            a.action(ERASER);
+            drag(&mut a, &[(30, 200), (110, 200)]);
+            assert_eq!(d!().layers.len(), layers);
+            assert_eq!(d!().layers[0].strokes.len(), lines + 1, "the outline was cut in two");
+            // A frame keeps its other sides.
+            drag(&mut a, &[(870, 70), (870, 130)]);
+            assert!(d!().layers.iter().any(|m| m.tool == Tool::Pen && m.bounds.0 > 780 && m.strokes.len() == 2));
+            a.mouse = at((870, 150));
+            shot(&mut a, "erased");
+            d!().history(false);
+            d!().history(false);
+            assert_eq!(d!().layers[0].strokes.len(), lines);
+            // Taking whole lines: one eye goes, the face stays.
+            d!().whole = true;
+            drag(&mut a, &[(135, 150), (135, 165)]);
+            assert_eq!(d!().layers[0].strokes.len(), lines - 1);
+            drag(&mut a, &[(610, 380), (700, 420)]);
+            assert_eq!(d!().layers.len(), layers - 1, "the double arrow went whole");
+            // Empty places cost no step.
+            let rev = d!().rev;
+            drag(&mut a, &[(500, 440), (520, 450)]);
+            assert_eq!(d!().rev, rev);
+            // Separating and deleting.
+            d!().set(Tool::Pen);
+            drag(&mut a, &[(170, 300)]);
+            assert_eq!(d!().selected, Some(0));
+            ui::paint(&mut a, screen.dc);
+            assert!(a.hits.iter().any(|h| h.0 == SPLIT) && a.hits.iter().any(|h| h.0 == REMOVE));
+            let n = d!().layers.len();
+            let parts = d!().layers[0].strokes.len();
+            a.action(SPLIT);
+            assert_eq!(d!().layers.len(), n + parts - 1);
+            // A frame stretches from one corner while the opposite one rests.
+            d!().set(Tool::Box);
+            let i = d!().layers.iter().position(|m| m.points[0] == (800, 100)).unwrap();
+            drag(&mut a, &[(800, 150)]);
+            assert_eq!(d!().selected, Some(i));
+            shot(&mut a, "box");
+            let b = d!().layers[i].bounds;
+            drag(&mut a, &[(b.0 + b.2 - 1, b.1 + b.3 - 1), (b.0 + b.2 - 31, b.1 + b.3 + 19)]);
+            let m = &d!().layers[i];
+            let near = |p: P, q: P| (p.0 - q.0).abs() <= 1 && (p.1 - q.1).abs() <= 1;
+            assert!(near(m.points[0], (800, 100)) && near(m.points[1], (920, 220)), "{:?}", m.points);
+            a.event(WM_KEYDOWN, 46, 0);
+            assert!(d!().layers.iter().all(|m| m.points[0] != (800, 100)));
+            // Shift: fixed angles.
+            assert_eq!(draw::straight((10, 10), (110, 18)), (110, 10));
+            assert_eq!(draw::straight((0, 0), (90, 110)), (100, 100));
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
 #[test]
 fn render_ui() {
     unsafe {
@@ -456,7 +691,7 @@ fn render_ui() {
             // Every control that existed before the redesign must stay reachable.
             for id in [
                 1, 2, 4, 8, 9, 10, 11, 12, 13, 49, FOLDER, GAME, AUDIO, SIZE, FPS, RATE, LENGTH,
-                LESS, MORE, CODEC, RC,
+                LESS, MORE, CODEC, RC, MIC, MICS,
             ]
             .into_iter()
             .chain(HELP_BASE..=HELP_LAST)
@@ -467,13 +702,21 @@ fn render_ui() {
             }
             // Longest labels, live readouts and an error, in every language.
             (a.studio.rec, a.studio.replay, a.studio.buffered) = (true, true, 12);
+            a.studio.mic.on = true;
+            a.studio.mic.pretend(0.7, false);
+            a.studio.mic.device = Some(("x".into(), "Microfone (HyperX QuadCast S USB Audio)".into()));
             for lang in [1, 0, 2, 3, 4] {
                 (a.studio.lang, a.cfg.lang) = (lang, lang);
                 ui::paint(&mut a, panel.dc);
                 assert!(panel.save(Path::new(&format!("target/qa/live-{lang}.png"))));
             }
+            a.studio.mic.pretend(0., true);
             (a.studio.rec, a.studio.replay, a.studio.buffered) = (false, false, 0);
             (a.studio.lang, a.cfg.lang) = (1, 1);
+            ui::paint(&mut a, panel.dc);
+            assert!(panel.save(Path::new("target/qa/mic-fault.png")));
+            a.studio.mic.on = false;
+            a.studio.mic.pretend(0., false);
             // Custom animated dropdown preview
             if let Some((items, active)) = a.studio.menu_data(SIZE) {
                 a.open_popup(SIZE, items, active);
@@ -495,7 +738,7 @@ fn render_ui() {
             a.studio.hot.begin(1);
             ui::paint(&mut a, panel.dc);
             assert_eq!(a.hit((80, 204)), 0);
-            assert_eq!(a.hit((720, 536)), KEY_SAVE);
+            assert_eq!(a.hit((720, 560)), KEY_SAVE);
             assert!(panel.save(Path::new("target/qa/shortcut.png")));
             a.studio.hot.draft = None;
             a.studio.hot.release(test_hwnd);
@@ -547,8 +790,19 @@ fn render_ui() {
             assert!(editor.save(Path::new("target/qa/editor.png")));
             // Narrowest logical width: both bars must fit without overlapping.
             a.size = (890, 500);
-            for tool in [Tool::Pen, Tool::Text] {
-                a.doc.as_mut().unwrap().set(tool);
+            for (shot, (tool, chosen)) in [
+                (Tool::Pen, false), (Tool::Pen, true), (Tool::Arrow, true), (Tool::Box, false),
+                (Tool::Eraser, false), (Tool::Text, false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                // The longest words come in Russian.
+                (a.studio.lang, a.cfg.lang) = if shot == 0 { (2, 2) } else { (1, 1) };
+                let d = a.doc.as_mut().unwrap();
+                d.set(tool);
+                // Any mark will do: the bar only needs something selected.
+                d.selected = chosen.then_some(0);
                 let narrow = Surface::new(890, 500).unwrap();
                 ui::paint(&mut a, narrow.dc);
                 for (i, (m, p)) in a.hits.iter().enumerate() {
@@ -560,8 +814,9 @@ fn render_ui() {
                         assert!(apart, "{m} overlaps {n}");
                     }
                 }
-                assert!(narrow.save(Path::new("target/qa/editor-narrow.png")));
+                assert!(narrow.save(Path::new(&format!("target/qa/editor-narrow-{shot}.png"))));
             }
+            a.doc.as_mut().unwrap().deselect();
             a.size = (1050, 630);
             a.dialog = Some(Dialog {
                 title: "Suite Print".into(),
@@ -1069,6 +1324,30 @@ fn paint_cost() {
                 ui::paint(&mut a, out.dc);
                 println!("image drop: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
                 let d = a.doc.as_mut().unwrap();
+                d.set(Tool::Pen);
+                d.start((200, 200));
+                let mut i = 0;
+                ms("brush", &mut || {
+                    i += 1;
+                    let t = i as f32 / 9.;
+                    a.doc.as_mut().unwrap().trace((900. + 600. * t.cos(), 500. + 300. * (t * 1.3).sin()));
+                    ui::paint(&mut a, out.dc);
+                });
+                let t = std::time::Instant::now();
+                a.doc.as_mut().unwrap().finish();
+                ui::paint(&mut a, out.dc);
+                println!("brush release: {:.2} ms", t.elapsed().as_secs_f64() * 1000.);
+                let d = a.doc.as_mut().unwrap();
+                d.set(Tool::Eraser);
+                d.start((200, 200));
+                let mut x = 200;
+                ms("eraser", &mut || {
+                    x += 25;
+                    a.doc.as_mut().unwrap().motion((x, 500));
+                    ui::paint(&mut a, out.dc);
+                });
+                let d = a.doc.as_mut().unwrap();
+                d.finish();
                 d.set(Tool::Text);
                 let mut note = d.mark((400, 400));
                 note.caption = "Texto".into();

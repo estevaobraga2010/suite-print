@@ -629,18 +629,18 @@ pub unsafe fn sample(dc: HDC, r: R, s: &str, font: HFONT, c: u32, format: u32) {
     DrawTextW(dc, wide(s).as_ptr(), -1, &mut r.win(), DT_NOPREFIX | format);
     SelectObject(dc, old);
 }
-pub unsafe fn path(dc: HDC, pts: &[P], ink: u32, width: i32, style: usize) {
-    if pts.is_empty() {
-        return;
-    }
+/// Line of the brush, as a curve through the points.
+pub unsafe fn brush(dc: HDC, points: &[(f32, f32)], ink: u32, width: f32, style: usize) {
+    let Some(first) = points.first() else { return };
     let mut g = null_mut();
     let mut pen = null_mut();
     if gp::GdipCreateFromHDC(dc, &mut g) != 0 {
         return;
     }
     gp::GdipSetSmoothingMode(g, 4);
+    gp::GdipSetPixelOffsetMode(g, 4);
     let argb = ink | if style == 2 { 0x66000000 } else { 0xff000000 };
-    if gp::GdipCreatePen1(argb, width as f32, 2, &mut pen) == 0 {
+    if gp::GdipCreatePen1(argb, width, 2, &mut pen) == 0 {
         let cap = if style == 1 { 1 } else { 2 };
         gp::GdipSetPenStartCap(pen, cap);
         gp::GdipSetPenEndCap(pen, cap);
@@ -648,14 +648,12 @@ pub unsafe fn path(dc: HDC, pts: &[P], ink: u32, width: i32, style: usize) {
         if style == 3 {
             gp::GdipSetPenDashStyle(pen, 1);
         }
-        let mut points: Vec<_> = pts.iter().map(|&(x, y)| gp::Point { X: x, Y: y }).collect();
-        if points.len() == 1 {
-            points.push(gp::Point {
-                X: pts[0].0 + 1,
-                Y: pts[0].1,
-            });
+        let mut line: Vec<_> = points.iter().map(|p| gp::PointF { X: p.0, Y: p.1 }).collect();
+        // A line without length would not appear: leave a dot.
+        if points.iter().all(|p| (p.0 - first.0).abs() + (p.1 - first.1).abs() < 0.1) {
+            line = [-0.2, 0.2].map(|d| gp::PointF { X: first.0 + d, Y: first.1 }).to_vec();
         }
-        gp::GdipDrawLinesI(g, pen, points.as_ptr(), points.len() as i32);
+        gp::GdipDrawCurve(g, pen, line.as_ptr(), line.len() as i32);
         gp::GdipDeletePen(pen);
     }
     gp::GdipDeleteGraphics(g);

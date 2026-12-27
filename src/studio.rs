@@ -15,9 +15,14 @@ pub const LESS: usize = 111;
 pub const MORE: usize = 112;
 pub const CODEC: usize = 113;
 pub const RC: usize = 114;
+pub const MIC: usize = 115;
+pub const MICS: usize = 116;
+/// Refreshes the level of the microphone while it is on screen.
+pub const METER: usize = 50;
 pub const POLL: usize = 48;
 pub struct Studio {
     pub cfg: Config,
+    pub mic: mic::Mic,
     pub running: Option<Job>,
     pub rec: bool,
     pub replay: bool,
@@ -194,11 +199,11 @@ fn label(i: usize, lang: usize) -> &'static str {
             "リプレイ停止中",
         ],
         [
-            "Desktop audio only. No microphone.",
-            "Som do dispositivo padrão, sem microfone.",
-            "Звук по умолчанию без микрофона.",
-            "默认输出，不含麦克风。",
-            "既定の出力、マイクなし。",
+            "Default Windows sound output.",
+            "Saída de som padrão do Windows.",
+            "Устройство вывода по умолчанию.",
+            "Windows 默认输出设备。",
+            "Windows の既定の出力。",
         ],
         [
             "Audio locked to the selected app.",
@@ -216,6 +221,24 @@ fn label(i: usize, lang: usize) -> &'static str {
         ["Clip saved", "Clipe salvo", "Клип сохранён", "片段已保存", "クリップを保存しました"],
         ["Video problem", "Problema no vídeo", "Ошибка видео", "视频出错", "動画のエラー"],
         ["Notice", "Aviso", "Внимание", "提示", "お知らせ"],
+        ["Unmute microphone", "Desmutar microfone", "Включить микрофон", "开启麦克风", "マイクをオン"],
+        ["Mute microphone", "Mutar microfone", "Выключить микрофон", "麦克风静音", "マイクをミュート"],
+        ["Microphone", "Microfone", "Микрофон", "麦克风", "マイク"],
+        ["Windows default", "Padrão do Windows", "По умолчанию", "Windows 默认", "Windows の既定"],
+        [
+            "Microphone unavailable",
+            "Microfone indisponível",
+            "Микрофон недоступен",
+            "麦克风不可用",
+            "マイクを使用できません",
+        ],
+        [
+            "Check the connection and Windows permission.",
+            "Confira a conexão e a permissão no Windows.",
+            "Проверьте подключение и разрешение Windows.",
+            "请检查连接和 Windows 权限。",
+            "接続と Windows の許可を確認してください。",
+        ],
     ];
     TEXT[i][lang]
 }
@@ -272,8 +295,11 @@ unsafe extern "system" fn list(w: HWND, l: isize) -> i32 {
 }
 impl Studio {
     pub fn new(p: &Prefs) -> Self {
+        let cfg = Config::load(p);
+        let saved = fs::read_to_string(p.dir.join("mic.txt")).unwrap_or_default();
         Self {
-            cfg: Config::load(p),
+            mic: mic::Mic::new(&saved, cfg.mic.clone()),
+            cfg,
             running: None,
             rec: false,
             replay: false,
@@ -328,6 +354,7 @@ impl Studio {
             REC => self.rec as usize,
             REPLAY => 2 + self.replay as usize,
             CLIP => 4,
+            MIC => 39 + self.mic.on as usize,
             _ => 5,
         })
     }
@@ -339,6 +366,18 @@ impl Studio {
     fn report(&mut self, topic: Topic, title: usize, detail: String) {
         let title = self.s(title).into();
         self.news.push(News { topic, title, detail });
+    }
+    /// Keeps the microphone open only while it is on and either its meter is
+    /// `seen` or a session is running. Returns whether it is open.
+    pub fn hear(&mut self, seen: bool) -> bool {
+        let live = self.mic.on && (seen || self.running.is_some());
+        self.mic.listen(live);
+        let fault = self.mic.fault();
+        if fault && !self.mic.told {
+            self.report(Topic::Fail, 43, self.s(44).into());
+        }
+        self.mic.told = fault;
+        live
     }
     /// Announces recording or replay, whichever has just changed.
     fn switched(&mut self, id: usize) {

@@ -60,11 +60,13 @@ impl Tray {
         };
         let free = !v.stopping;
         let rec = if v.rec { Icon::Stop } else { Icon::Record };
+        let (mic, mic_ink) = if v.mic.on { (Icon::Mic, LIVE_INK) } else { (Icon::Muted, SOFT) };
         let rows = vec![
             row(4, Icon::Capture, ACCENT_HOVER),
             Row { on: v.rec, live: free, gap: true, ..row(REC, rec, REC_INK) },
             Row { on: v.replay, live: free, ..row(REPLAY, Icon::Replay, LIVE_INK) },
             Row { live: free && v.replay, ..row(CLIP, Icon::Clip, WARN) },
+            row(MIC, mic, mic_ink),
             Row { gap: true, ..row(49, Icon::Image, SOFT) },
             row(FOLDER, Icon::Folder, SOFT),
             Row { gap: true, ..row(6, Icon::Window, SOFT) },

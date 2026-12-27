@@ -34,6 +34,8 @@ pub struct Config {
     pub res: u32,
     pub hevc: bool,
     pub vbr: bool,
+    /// Voice to add to the sound; silent while the microphone is off.
+    pub mic: mic::Line,
     #[cfg(test)]
     pub pattern: bool,
 }
@@ -95,6 +97,7 @@ impl Config {
             res,
             hevc,
             vbr,
+            mic: mic::Line::default(),
             #[cfg(test)]
             pattern: false,
         }
@@ -274,8 +277,9 @@ pub fn start(cfg: Config, rec: bool, replay: bool) -> Job {
     Job { tx, rx, handle }
 }
 
-fn sound(
+pub fn sound(
     pid: Option<u32>,
+    mic: mic::Line,
     mut pipe: impl Write,
     stop: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -299,7 +303,8 @@ fn sound(
     let capture = client.get_audiocaptureclient()?;
     client.start_stream()?;
     let mut data = vec![0u8; 48000 * 8];
-    let silence = [0u8; 3840];
+    let mut gap = [0u8; 3840];
+    mic.flush();
     let base = Instant::now();
     let mut sent = 0u64;
     while !stop.load(Ordering::Relaxed) {
@@ -317,12 +322,15 @@ fn sound(
                 data[..n].fill(0);
             }
             if sent < now + 2400 {
+                mic.mix(&mut data[..n]);
                 pipe.write_all(&data[..n])?;
                 sent += frames as u64;
             }
         }
         while sent + 1920 < now {
-            pipe.write_all(&silence)?;
+            gap.fill(0);
+            mic.mix(&mut gap);
+            pipe.write_all(&gap)?;
             sent += 480;
         }
     }
@@ -349,8 +357,8 @@ impl Encoder {
         let mut log = child.stderr.take().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let quit = stop.clone();
-        let pid = cfg.pid;
-        let feed = thread::spawn(move || sound(pid, pipe, quit).map_err(err));
+        let (pid, mic) = (cfg.pid, cfg.mic.clone());
+        let feed = thread::spawn(move || sound(pid, mic, pipe, quit).map_err(err));
         let errors = thread::spawn(move || {
             let mut last = VecDeque::new();
             let mut buf = [0; 2048];
@@ -1059,7 +1067,7 @@ mod audio_check {
             let quit = stop.clone();
             let thread = thread::spawn(move || {
                 let mut data = Vec::new();
-                sound(pid, &mut data, quit).unwrap();
+                sound(pid, mic::Line::default(), &mut data, quit).unwrap();
                 data
             });
             thread::sleep(Duration::from_millis(1500));

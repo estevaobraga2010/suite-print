@@ -17,7 +17,9 @@ use windows_sys::Win32::{
 mod bindings;
 use bindings::*;
 mod capture;
+mod draw;
 mod editor;
+mod mic;
 mod motion;
 mod record;
 mod specimen;
@@ -49,7 +51,7 @@ enum Mode {
 const PRESS_MS: u64 = 90;
 const MOUSE_LEFT: u32 = 0x02a3; // WM_MOUSELEAVE
 const HELP_BASE: usize = 800;
-const HELP_LAST: usize = 809;
+const HELP_LAST: usize = 810;
 const DIALOG_OK: usize = 900;
 const DIALOG_CANCEL: usize = 901;
 /// Messages in the corner; a click sends them away.
@@ -69,6 +71,11 @@ const FONT_BAR: usize = 86;
 const FONT_PX: usize = 87; // a readout, not a control
 const FONT_STYLE: usize = 90;
 const REMOVE: usize = 98;
+// Drawing tools.
+const ERASER: usize = 60;
+const SMOOTHING: usize = 61;
+const RUBBER: usize = 62;
+const SPLIT: usize = 63;
 const FONT_SIZES: [i32; 20] = [
     8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 120, 160, 200, 300,
 ];
@@ -109,6 +116,10 @@ fn help_info(idx: usize) -> (&'static str, &'static str) {
         8 => (
             "Temporizador",
             "Espera alguns segundos antes de tirar o print.\nÚtil quando você precisa abrir um menu ou posicionar o mouse antes da captura.",
+        ),
+        10 => (
+            "Microfone",
+            "Clique no microfone para ligar ou mutar, inclusive durante a gravação e o replay. A barra mostra se a sua voz está chegando.\nMutado, o Suite Print fecha o microfone e não escuta nada.",
         ),
         _ => (
             "Salvar direto em tela cheia",
@@ -160,9 +171,9 @@ struct App {
     anchor: Option<P>,
     doc: Option<Doc>,
     pan: Option<(P, P)>,
-    /// Drawing tool pressed over a text or picture: a click selects it, a drag
-    /// draws on it.
-    press: Option<(P, Tool)>,
+    /// Drawing tool pressed over something, or beside the selected one: a click
+    /// selects or lets go, a drag draws.
+    press: Option<P>,
     input: HWND,
     input_font: HFONT,
     text_at: P,
@@ -177,10 +188,12 @@ struct App {
     pressed: usize,
     tapped: Option<(usize, std::time::Instant)>,
     stage: ui::Stage,
+    /// The level of the microphone is being refreshed.
+    meter: bool,
 }
 /// Controls that open a menu react on press; everything else on release.
 fn opens_menu(id: usize) -> bool {
-    matches!(id, SIZE | RATE | GAME | LENGTH | KEY_MENU | TEXT_SIZE | 8 | 10 | 31 | 33 | 35)
+    matches!(id, SIZE | RATE | GAME | LENGTH | MICS | KEY_MENU | TEXT_SIZE | SMOOTHING | RUBBER | 8 | 10 | 31 | 33 | 35)
 }
 /// Windows setting "animate controls and elements inside windows".
 unsafe fn reduced_motion() -> bool {
@@ -229,6 +242,7 @@ impl App {
             pressed: 0,
             tapped: None,
             stage: ui::Stage::new(Motion::new(hwnd.is_null())),
+            meter: false,
         };
         a.stage.motion.reduced = reduced_motion();
         if !hwnd.is_null() {
@@ -545,6 +559,9 @@ impl App {
         self.shot = None;
         self.stage.clear();
         self.doc = Some(doc);
+        if let Some(d) = self.doc.as_mut() {
+            d.load_brush(&fs::read_to_string(self.cfg.dir.join("pincel.txt")).unwrap_or_default());
+        }
         self.mode = Mode::Editor;
         self.notice.clear();
         self.layout(rect(mi.rcMonitor));
@@ -586,6 +603,10 @@ impl App {
             SIZE | RATE | GAME | LENGTH => {
                 self.studio.apply_menu(p.target, chosen, self.hwnd, &self.cfg);
             }
+            MICS => {
+                self.studio.mic.choose(chosen);
+                self.persist("mic.txt", &self.studio.mic.prefs());
+            }
             8 => self.key = chosen as u32,
             10 => {
                 self.cfg.delay = (chosen - 1) as u32;
@@ -599,12 +620,24 @@ impl App {
             }
             31 => {
                 if let Some(d) = self.doc.as_mut() {
-                    d.style = chosen - 24;
+                    d.style = chosen;
+                    d.restyle();
                 }
             }
             33 => {
                 if let Some(d) = self.doc.as_mut() {
-                    d.width = chosen as i32;
+                    d.resize_tool(chosen as i32);
+                }
+            }
+            SMOOTHING | RUBBER => {
+                if let Some(d) = self.doc.as_mut() {
+                    if p.target == RUBBER {
+                        d.whole = chosen == 1;
+                    } else {
+                        d.smoothing = chosen;
+                    }
+                    let prefs = d.brush_prefs();
+                    self.persist("pincel.txt", &prefs);
                 }
             }
             TEXT_SIZE => self.resize_font(chosen as i32),
@@ -746,6 +779,19 @@ impl App {
         self.redraw();
     }
 
+    /// Opens or closes the microphone to match what the event changed.
+    unsafe fn listen(&mut self) {
+        let hwnd = self.hwnd;
+        let seen =
+            self.mode == Mode::Settings && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0;
+        let meter = self.studio.hear(seen) && seen;
+        if meter && !self.meter {
+            SetTimer(hwnd, METER, 33, None);
+        } else if self.meter && !meter {
+            KillTimer(hwnd, METER);
+        }
+        self.meter = meter;
+    }
     /// "Done" check mark over the button.
     fn done(&mut self, id: usize) {
         self.stage.motion.kick((Part::Done, id), 1300.);
@@ -819,6 +865,16 @@ impl App {
                         self.open_popup(id, items, active);
                         return;
                     }
+                }
+                MIC => {
+                    self.studio.mic.on ^= true;
+                    self.persist("mic.txt", &self.studio.mic.prefs());
+                }
+                MICS => {
+                    let first = self.studio.s(42);
+                    let (items, active) = self.studio.mic.menu(first);
+                    self.open_popup(MICS, items, active);
+                    return;
                 }
                 REC..=RC => {
                     let ignored = self.studio.stopping || id == FOLDER;
@@ -905,6 +961,8 @@ impl App {
         let Some(d) = self.doc.as_mut() else { return };
         self.notice.clear();
         match id {
+            ERASER => d.set(Tool::Eraser),
+            SPLIT => d.split_up(),
             20..=24 => d.set([Tool::Pen, Tool::Arrow, Tool::Box, Tool::Mask, Tool::Text][id - 20]),
             25 => {
                 if let Some(p) = file(hwnd, &self.cfg, false) {
@@ -953,28 +1011,44 @@ impl App {
                     d.ink = c;
                     if let Some(i) = d.selected {
                         d.checkpoint();
-                        Rc::make_mut(&mut d.layers[i]).ink = c;
+                        let m = Rc::make_mut(&mut d.layers[i]);
+                        m.ink = c;
+                        m.strokes.iter_mut().for_each(|s| s.ink = c);
                         d.render();
                     }
                 }
             }
             31 => {
-                let items: Vec<_> = (24..28).map(|n| (n, self.cfg.s(n).to_string())).collect();
-                let active = d.style + 24;
+                let lang = self.cfg.lang;
+                let items = match d.tool {
+                    Tool::Pen => (24..28).map(|n| self.cfg.s(n).to_string()).enumerate().collect(),
+                    Tool::Arrow => ui::words(29, 3, lang),
+                    _ => ui::words(32, 3, lang),
+                };
+                let active = d.style;
                 self.open_popup(31, items, active);
                 return;
             }
-            32 => d.width = (d.width - 1).max(1),
+            SMOOTHING => {
+                let (items, active) = (ui::words(23, 4, self.cfg.lang), d.smoothing);
+                self.open_popup(SMOOTHING, items, active);
+                return;
+            }
+            RUBBER => {
+                let (items, active) = (ui::words(27, 2, self.cfg.lang), d.whole as usize);
+                self.open_popup(RUBBER, items, active);
+                return;
+            }
+            32 | 34 => d.resize_tool(d.tool_size() + if id == 34 { 1 } else { -1 }),
             33 => {
                 let items: Vec<_> = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 30, 40, 50, 70, 100]
                     .into_iter()
                     .map(|n| (n, format!("{n} px")))
                     .collect();
-                let active = d.width as usize;
+                let active = d.tool_size() as usize;
                 self.open_popup(33, items, active);
                 return;
             }
-            34 => d.width = (d.width + 1).min(100),
             35 => {
                 self.open_picker();
                 return;
@@ -1088,6 +1162,8 @@ impl App {
         } else {
             (5. * self.scale * d.base.w as f64 / v.2 as f64).max(1.) as f32
         };
+        d.strict = GetKeyState(VK_SHIFT as i32) < 0;
+        d.grain = d.base.w as f32 / v.2 as f32;
         match msg {
             WM_RBUTTONDOWN if area.inside(p) => {
                 self.pan = Some((p, d.pan));
@@ -1099,15 +1175,19 @@ impl App {
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if v.inside(p) && area.inside(p) => {
                 self.notice.clear();
-                let owner = d.owner(d.free(p, v));
-                // Between text and picture, the one under the mouse takes over.
-                if let (Tool::Image | Tool::Text, Some(t)) = (d.tool, owner) {
-                    if t != d.tool {
-                        d.set(t);
-                    }
-                }
-                if let Some(t) = owner.filter(|t| *t != d.tool) {
-                    self.press = Some((p, t));
+                let at = d.free(p, v);
+                let mine = d.on_selected(at);
+                let busy = d.selected.is_some() || d.top(at).is_some();
+                if d.tool.draws() && !mine && busy {
+                    self.press = Some(p);
+                    SetCapture(self.hwnd);
+                } else if d.top(at).is_some_and(|i| d.layers[i].tool != d.tool)
+                    && !mine
+                    && d.tool != Tool::Eraser
+                {
+                    // Between tools, the one that made what is under the mouse
+                    // takes over.
+                    d.pick(at);
                     SetCapture(self.hwnd);
                 } else if msg == WM_LBUTTONDBLCLK && d.tool == Tool::Text && d.selected.is_some() {
                     self.begin_text(pixel);
@@ -1118,29 +1198,33 @@ impl App {
                 }
             }
             WM_MOUSEMOVE => {
+                let rubbing = d.tool == Tool::Eraser;
                 if let Some((a, old)) = self.pan {
                     d.pan_to(area, (old.0 + p.0 - a.0, old.1 + p.1 - a.1));
-                } else if let Some((from, _)) = self.press {
+                } else if let Some(from) = self.press {
                     if (p.0 - from.0).abs().max((p.1 - from.1).abs()) < 4 {
                         return;
                     }
                     self.press = None;
                     d.start(d.pixel(from, v));
-                    d.motion(pixel);
+                    d.drag_to(p, v);
                 } else if d.drag.is_some() {
-                    d.motion(if d.tool == Tool::Image { d.free(p, v) } else { pixel })
-                } else {
+                    d.drag_to(p, v);
+                } else if !rubbing {
+                    // The eraser shows its size around the pointer.
                     return;
                 }
             }
             WM_LBUTTONUP => {
-                if let Some((from, owner)) = self.press.take() {
+                if let Some(from) = self.press.take() {
                     ReleaseCapture();
-                    d.set(owner);
-                    d.start(d.free(from, v));
-                    d.finish();
+                    if d.pick(d.free(from, v)) {
+                        d.finish();
+                    } else {
+                        d.deselect();
+                    }
                 } else if d.drag.is_some() {
-                    d.motion(if d.tool == Tool::Image { d.free(p, v) } else { pixel });
+                    d.drag_to(p, v);
                     d.finish();
                     ReleaseCapture();
                 }
@@ -1151,7 +1235,7 @@ impl App {
     }
     /// The normal pointer, and a hand on the handles of a picture.
     fn canvas_cursor(&self) -> windows_sys::core::PCWSTR {
-        let Some(d) = self.doc.as_ref().filter(|d| d.tool == Tool::Image) else {
+        let Some(d) = self.doc.as_ref().filter(|d| d.tool == Tool::Image || d.tool.draws()) else {
             return IDC_ARROW;
         };
         let v = d.view(self.area());
@@ -1160,7 +1244,7 @@ impl App {
             None => d.grip(d.free(self.mouse, v)).map(|g| g.1),
         };
         match kind {
-            Some(DragKind::Resize | DragKind::Rotate) => IDC_HAND,
+            Some(DragKind::Resize | DragKind::Rotate | DragKind::Tip(_)) => IDC_HAND,
             _ => IDC_ARROW,
         }
     }
@@ -1195,6 +1279,10 @@ impl App {
             if self.doc.as_ref().is_some_and(|d| d.tool == Tool::Image) {
                 self.doc.as_mut().unwrap().set(Tool::Pen);
                 self.redraw();
+            } else if let Some(d) = self.doc.as_mut().filter(|d| d.selected.is_some()) {
+                d.finish();
+                d.deselect();
+                self.redraw();
             } else {
                 self.close()
             }
@@ -1213,6 +1301,10 @@ impl App {
             } else if key == 46 {
                 self.doc.as_mut().unwrap().remove();
                 self.redraw();
+            } else if let Some(i) = b"PART".iter().position(|k| *k as usize == key) {
+                self.action([20, 21, 22, 24][i]);
+            } else if key == b'E' as usize {
+                self.action(ERASER);
             }
         }
     }
@@ -1289,6 +1381,12 @@ impl App {
                 self.studio.hot.draft = None;
                 self.request(false)
             }
+            // Paints only when a light goes on or off.
+            WM_TIMER if w == METER => {
+                if self.studio.mic.moved() {
+                    self.redraw();
+                }
+            }
             WM_TIMER if w == TOAST_TIMER => self.expire(),
             WM_TIMER if w == 11 => {
                 KillTimer(hwnd, 11);
@@ -1364,7 +1462,7 @@ impl App {
                 _ => {}
             },
             ui::PICK if self.mode == Mode::Settings && !self.waiting => match w {
-                REC..=FOLDER | 49 => self.action(w),
+                REC..=FOLDER | MIC | 49 => self.action(w),
                 4 => self.request(true),
                 6 => self.settings(),
                 7 => self.studio.quit(),
@@ -1393,6 +1491,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
             .and_then(|mut a| {
                 let app = a.as_mut()?;
                 let result = app.event(msg, w, l);
+                app.listen();
                 app.announce();
                 result
             })

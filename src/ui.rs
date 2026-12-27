@@ -14,7 +14,7 @@ pub use tray::*;
 
 // Logical window size of the home screen and height of the editor bars.
 pub const W: i32 = 1140;
-pub const H: i32 = 812;
+pub const H: i32 = 860;
 pub const ED_TOP: i32 = 64;
 pub const ED_BOTTOM: i32 = 88;
 
@@ -56,6 +56,10 @@ const HEAD: i32 = 46;
 const ROW: i32 = 48;
 const CTL: i32 = 36;
 
+/// Entries of a menu: `n` texts in a row.
+pub fn words(from: usize, n: usize, lang: usize) -> Vec<(usize, String)> {
+    (0..n).map(|i| (i, TEXT[from + i][lang].to_string())).collect()
+}
 const TEXT: &[[&str; 5]] = &[
     ["Resolution", "Resolução", "Разрешение", "分辨率", "解像度"],
     ["Frames per second", "Quadros por segundo", "Кадров в секунду", "每秒帧数", "フレームレート"],
@@ -94,6 +98,44 @@ const TEXT: &[[&str; 5]] = &[
         "クリップ保存で直近 {} 秒を残します。",
     ],
     ["Delete image", "Excluir imagem", "Удалить изображение", "删除图片", "画像を削除"],
+    ["Eraser", "Borracha", "Ластик", "橡皮擦", "消しゴム"],
+    ["Delete", "Excluir", "Удалить", "删除", "削除"],
+    ["Separate lines", "Separar traços", "Разделить линии", "拆分线条", "線を分ける"],
+    ["Smoothing", "Suavização", "Сглаживание", "平滑", "手ぶれ補正"],
+    ["None", "Nenhuma", "Нет", "无", "なし"],
+    ["Light", "Leve", "Слабое", "轻", "弱"],
+    ["Medium", "Média", "Среднее", "中", "中"],
+    ["Strong", "Forte", "Сильное", "强", "強"],
+    ["Only where it touches", "Só onde passar", "Только под ластиком", "仅擦过处", "なぞった所だけ"],
+    ["Whole line", "Traço inteiro", "Линию целиком", "整条线", "線ごと"],
+    ["Arrow", "Seta", "Стрелка", "箭头", "矢印"],
+    ["Two heads", "Duas pontas", "Две стрелки", "双箭头", "両矢印"],
+    ["Line", "Linha", "Линия", "直线", "直線"],
+    ["Outline", "Contorno", "Контур", "边框", "枠線"],
+    ["Filled", "Preenchido", "Заливка", "填充", "塗りつぶし"],
+    ["Highlight", "Destaque", "Выделение", "高亮", "ハイライト"],
+    [
+        "Drag to move, use the handles to adjust, Delete removes. Click outside to let go.",
+        "Arraste para mover e use as alças para ajustar. Delete remove. Clique fora para soltar.",
+        "Перетащите, маркеры меняют форму, Delete удаляет. Щелчок снаружи снимает выделение.",
+        "拖动移动，手柄调整，Delete 删除。点击外部取消选择。",
+        "ドラッグで移動、ハンドルで調整、Delete で削除。外側をクリックで解除。",
+    ],
+    [
+        "Drag over drawings, arrows and rectangles to erase.",
+        "Passe sobre desenhos, setas e retângulos para apagar.",
+        "Проведите по рисункам, стрелкам и рамкам, чтобы стереть.",
+        "在绘图、箭头和矩形上拖动以擦除。",
+        "描画、矢印、四角形をなぞって消します。",
+    ],
+    [
+        "Drag to draw, Shift keeps it straight. Click a drawing to edit it.",
+        "Arraste para desenhar, Shift deixa reto. Clique em um desenho para editar.",
+        "Рисуйте мышью, Shift выравнивает. Щёлкните рисунок, чтобы изменить его.",
+        "拖动绘制，按住 Shift 画直线。点击图形可编辑。",
+        "ドラッグで描画、Shift でまっすぐ。描いた物をクリックで編集。",
+    ],
+    ["Style", "Estilo", "Стиль", "样式", "スタイル"],
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,6 +170,12 @@ enum Icon {
     Alert,
     Window,
     Exit,
+    Mic,
+    Muted,
+    Eraser,
+    Trash,
+    Split,
+    Wave,
 }
 
 // Floating layers: they fade and scale in, and leave a fading picture behind.
@@ -430,10 +478,100 @@ impl Ui {
                 Line(&[(10., 12.), (20.5, 12.)]),
                 Line(&[(16., 7.5), (20.5, 12.), (16., 16.5)]),
             ]),
+            Icon::Eraser => draw(&[
+                Line(&[(8.5, 20.), (3.5, 15.), (14.5, 4.), (20.5, 10.), (10.5, 20.), (8.5, 20.)]),
+                Line(&[(9., 9.5), (15., 15.5)]),
+                Line(&[(10.5, 20.), (20.5, 20.)]),
+            ]),
+            Icon::Trash => draw(&[
+                Line(&[(4., 6.5), (20., 6.5)]),
+                Line(&[(9., 6.5), (9., 3.5), (15., 3.5), (15., 6.5)]),
+                Line(&[(6., 7.5), (7., 20.5), (17., 20.5), (18., 7.5)]),
+            ]),
+            Icon::Split => draw(&[
+                Line(&[(3., 7.), (6., 4.), (9., 7.), (12., 4.)]),
+                Line(&[(12., 20.), (15., 17.), (18., 20.), (21., 17.)]),
+                Line(&[(4., 20.), (20., 4.)]),
+            ]),
+            Icon::Wave => {
+                let wave: Vec<_> = (0..=24)
+                    .map(|i| (2.5 + i as f32 * 19. / 24., 12. - 5.5 * (i as f32 * 15f32.to_radians()).sin()))
+                    .collect();
+                draw(&[Line(&wave)])
+            }
+            Icon::Mic => self.mic(r, size, ink, 0., 0),
+            Icon::Muted => self.mic(r, size, ink, 1., BG),
             Icon::Search => draw(&[Ring(10.5, 10.5, 6.5), Line(&[(15.5, 15.5), (20.5, 20.5)])]),
             Icon::Alert => draw(&[Line(&[(12., 5.), (12., 13.5)]), Dot(12., 18.8, 1.5)]),
             Icon::Check => draw(&[Line(&[(4., 12.5), (9.5, 18.), (20., 6.5)])]),
         }
+    }
+    /// Microphone, crossed out in red up to `cut` of the way. `face` is the
+    /// colour behind it, which keeps the stroke apart from the drawing.
+    unsafe fn mic(&self, r: R, size: f32, ink: u32, cut: f32, face: u32) {
+        let px = size * self.scale as f32;
+        let x = r.0 as f32 + (r.2 as f32 - px) / 2.0;
+        let y = r.1 as f32 + (r.3 as f32 - px) / 2.0;
+        let stroke = (2.3 * self.scale).max(1.4) as f32;
+        let arc = |cy: f32, rad: f32, from: f32| {
+            (0..=12).map(move |i| {
+                let a = (from + i as f32 * 15.).to_radians();
+                (12. + rad * a.cos(), cy + rad * a.sin())
+            })
+        };
+        let mut head: Vec<_> = arc(6., 3.5, 180.).chain(arc(11., 3.5, 0.)).collect();
+        head.push(head[0]);
+        let cup: Vec<_> = arc(11., 7.5, 0.).collect();
+        let shape = [
+            Shape::Fill(&head),
+            Shape::Line(&cup),
+            Shape::Line(&[(12., 18.5), (12., 21.5)]),
+            Shape::Line(&[(8.5, 21.5), (15.5, 21.5)]),
+        ];
+        glyph(self.dc, x, y, px, &shape, ink, stroke);
+        if cut > 0.01 {
+            let line = [(3.5, 3.), (lerp(3.5, 20.5, cut), lerp(3., 21., cut))];
+            glyph(self.dc, x, y, px, &[Shape::Line(&line)], 0xff00_0000 | face, stroke * 2.1);
+            glyph(self.dc, x, y, px, &[Shape::Line(&line)], REC_INK, stroke * 1.1);
+        }
+    }
+    /// Level, switch and choice of the microphone. All of it works during a
+    /// recording, unlike the other settings.
+    unsafe fn mic_row(&mut self, y: i32, v: &Studio) {
+        let (on, fault) = (v.mic.on, v.mic.on && v.mic.fault());
+        let r = self.r(LR - 372, y + 6, 44, CTL);
+        self.hits.push((MIC, r));
+        self.lift(MIC, r);
+        let fill = match (on, r.inside(self.mouse)) {
+            (true, false) => LIVE_INK,
+            (true, true) => mix(LIVE_INK, FG, 0.18) & 0xff_ffff,
+            (_, true) => CONTROL_HOVER,
+            _ => CONTROL,
+        };
+        let fill = self.ink(Part::Fill, MIC, fill);
+        self.panel(r, RADIUS, fill);
+        let ink = self.ink(Part::Ink, MIC, if on { INK } else { FG });
+        let cut = self.slide(MIC, !on as u8 as f32);
+        self.mic(r, 24., ink, cut, fill);
+        self.settle();
+
+        // The meter is not animated here: it changes only when the voice does.
+        let lit = if on { v.mic.lights() } else { 0 };
+        for i in 0..mic::LIGHTS {
+            let c = match (i < lit, i + 2 >= mic::LIGHTS) {
+                (false, _) => CONTROL,
+                (_, true) => WARN,
+                _ => LIVE_INK,
+            };
+            self.panel(self.r(LR - 511 + i as i32 * 8, y + 15, 5, 18), 2, c);
+        }
+        let name = v.mic.device.as_ref().map_or(v.s(42), |d| d.1.as_str());
+        let ink = match (fault, on) {
+            (true, _) => WARN,
+            (_, true) => FG,
+            _ => MUTED,
+        };
+        self.select(MICS, LR, y + 6, 320, name, ink);
     }
     unsafe fn surface_btn(&mut self, id: usize, r: R, look: Look) -> u32 {
         self.hits.push((id, r));
@@ -861,17 +999,20 @@ impl Ui {
         y += ROW + 6 + 12;
 
         // Audio
-        y = self.section(y, 2, l(6), v.s(if c.game { 29 } else { 28 }), MUTED);
+        y = self.section(y, 3, l(6), v.s(if c.game { 29 } else { 28 }), MUTED);
         self.row(y, v.s(8), Some(5), true);
         self.segments(AUDIO, y + 6, 160, [v.s(9), v.s(10)], c.game as usize, ink);
         y += ROW;
-        self.row(y, l(5), None, false);
+        self.row(y, l(5), None, true);
         let who = match (&v.target, c.game) {
             (_, false) => v.s(25),
             (Some((_, n)), _) => n.as_str(),
             _ => v.s(11),
         };
         self.select(GAME, LR, y + 6, 320, who, if c.game { ink } else { MUTED });
+        y += ROW;
+        self.row(y, v.s(41), Some(10), false);
+        self.mic_row(y, v);
         y += ROW + 6 + 12;
 
         // Replay
@@ -1041,6 +1182,7 @@ impl Ui {
             (20, 19, Tool::Pen, Icon::Pen),
             (21, 50, Tool::Arrow, Icon::Arrow),
             (22, 51, Tool::Box, Icon::Rect),
+            (ERASER, 0, Tool::Eraser, Icon::Eraser),
             (24, 20, Tool::Text, Icon::Text),
             (25, 21, Tool::Image, Icon::Image),
         ];
@@ -1052,7 +1194,16 @@ impl Ui {
         }
         for (id, n, t, icon) in tools {
             self.icon_btn(id, x, 10, 46, 44, icon, t == d.tool, true);
-            tips.push((id, s(n).into()));
+            let name = if id == ERASER { l(19) } else { s(n) };
+            let key = match t {
+                Tool::Pen => "  P",
+                Tool::Arrow => "  A",
+                Tool::Box => "  R",
+                Tool::Eraser => "  E",
+                Tool::Text => "  T",
+                _ => "",
+            };
+            tips.push((id, format!("{name}{key}")));
             x += 52;
         }
         x += 8;
@@ -1096,7 +1247,9 @@ impl Ui {
         if let Some((mark, lift, alpha)) = &float {
             self.moving(d, mark, v, band, *lift, *alpha);
             self.guides(d, v, band);
-            self.handles(d, mark, v, *lift, *alpha);
+            if d.selected.is_some() {
+                self.handles(d, mark, v, *lift, *alpha);
+            }
         } else {
             match &self.stage.canvas {
                 Some((_, s)) => s.draw(dc, band),
@@ -1106,6 +1259,14 @@ impl Ui {
             if let Some(m) = d.selected.and_then(|i| d.layers.get(i)) {
                 self.handles(d, m, v, 0., 1.);
             }
+        }
+        if d.tool == Tool::Eraser && area.inside(self.mouse) && v.inside(self.mouse) {
+            // Dark under white, to be seen over anything.
+            let r = (d.rubber as f32 / 2. * v.2 as f32 / d.base.w as f32).max(2.);
+            let (x, y) = (self.mouse.0 as f32, self.mouse.1 as f32);
+            let ring = [Shape::Ring(0., 0., r)];
+            glyph(dc, x, y, 24., &ring, 0xa000_0000 | INK, 3.2 * self.scale as f32);
+            glyph(dc, x, y, 24., &ring, FG, 1.5 * self.scale as f32);
         }
         RestoreDC(dc, saved);
         self.badge(d, area, l(15));
@@ -1125,7 +1286,8 @@ impl Ui {
             match d.tool {
                 Tool::Text => s(if d.selected.is_some() { 32 } else { 29 }),
                 Tool::Image => "",
-                _ => s(64),
+                Tool::Eraser => l(36),
+                _ => l(if d.selected.is_some() { 35 } else { 37 }),
             }
         };
         let ink = if a.notice.is_empty() { MUTED } else { FG };
@@ -1135,7 +1297,7 @@ impl Ui {
         let y = foot + 11;
         let mut x = 14;
         self.remove_btn(y, l(18), d.tool == Tool::Image, image && d.tool == Tool::Image, &mut tips);
-        if d.tool != Tool::Image {
+        if !matches!(d.tool, Tool::Image | Tool::Eraser) {
             for (i, c) in SWATCHES.iter().enumerate() {
                 let cell = self.r(x, y, 32, CTL);
                 self.hits.push((70 + i, cell));
@@ -1169,14 +1331,33 @@ impl Ui {
             tips.push((30, l(11).into()));
             x += color_w + 8;
         }
-        if d.tool == Tool::Pen {
-            self.select(31, x + 150, y, 150, s(24 + d.style), FG);
-            x += 158;
+        if d.tool.draws() {
+            let name = match d.tool {
+                Tool::Pen => s(24 + d.style),
+                Tool::Arrow => l(29 + d.style.min(2)),
+                _ => l(32 + d.style.min(2)),
+            };
+            self.select(31, x + 138, y, 138, name, FG);
+            tips.push((31, l(38).into()));
+            x += 146;
+        } else if d.tool == Tool::Eraser {
+            self.select(RUBBER, x + 230, y, 230, l(27 + d.whole as usize), FG);
+            x += 238;
         }
-        if matches!(d.tool, Tool::Pen | Tool::Arrow | Tool::Box) {
-            let px = format!("{} px", d.width);
-            self.stepper([32, 33, 34], x, y, 156, &px, true, FG);
+        if d.tool.draws() || d.tool == Tool::Eraser {
+            let px = format!("{} px", d.tool_size());
+            self.stepper([32, 33, 34], x, y, 148, &px, true, FG);
             tips.push((33, s(17).into()));
+            x += 156;
+            if d.tool == Tool::Pen && d.selected.is_none() {
+                // The wave stands for the name, which the tooltip gives in full.
+                self.surface_btn(SMOOTHING, self.r(x, y, 126, CTL), Look::Normal);
+                self.icon(self.r(x + 9, y, 20, CTL), Icon::Wave, 18, FG);
+                self.text(x + 35, y, 66, CTL, l(23 + d.smoothing), BODY, false, FG);
+                self.chevron(SMOOTHING, self.r(x + 102, y, 18, CTL), 13);
+                self.settle();
+                tips.push((SMOOTHING, l(22).into()));
+            }
         } else if d.tool == Tool::Text {
             self.font_select(x, y, 196, CTL, &from_buf(&d.font.lfFaceName));
             tips.push((35, s(40).into()));
@@ -1184,6 +1365,18 @@ impl Ui {
             let px = format!("{} px", d.font.lfHeight.abs());
             self.stepper([TEXT_LESS, TEXT_SIZE, TEXT_MORE], x, y, 156, &px, true, FG);
             tips.push((TEXT_SIZE, l(14).into()));
+            x += 164;
+        }
+        if d.selected.is_some() && d.tool != Tool::Image {
+            self.icon_btn(REMOVE, x, y, 40, CTL, Icon::Trash, false, true);
+            tips.push((REMOVE, format!("{}  Delete", l(20))));
+            if d.joined() {
+                self.icon_btn(SPLIT, x + 44, y, 40, CTL, Icon::Split, false, true);
+                tips.push((SPLIT, l(21).into()));
+            }
+            x += 88;
+        } else if d.tool == Tool::Pen {
+            x += 134;
         }
         let zoom = (v.2 as f64 * 100. / d.base.w as f64).round();
         self.stepper([36, 37, 38], w - 14 - 132, y, 132, &format!("{zoom}%"), false, FG);
@@ -1194,7 +1387,7 @@ impl Ui {
         let size = format!("{} × {}", d.base.w, d.base.h);
         let size_w = self.width(&size, SMALL, false) + 4;
         let left = w - 14 - 132 - 14 - size_w;
-        if left > x + 176 {
+        if left > x + 12 {
             self.text_right(left, y, size_w, CTL, &size, SMALL, MUTED);
         }
 
@@ -1371,12 +1564,15 @@ impl Ui {
     /// While a picture arrives, is held or settles: how to draw it in this
     /// frame, how far it is lifted and how visible.
     unsafe fn float(&mut self, d: &Doc, v: R, band: R) -> Option<(Mark, f32, f32)> {
-        let held = d.drag.is_some() && d.tool == Tool::Image;
+        let held = d.drag.is_some() && !matches!(d.tool, Tool::Text | Tool::Eraser);
         let ms = if held { 140. } else { 200. };
         let motion = &mut self.stage.motion;
         let lift = motion.to((Part::Lift, 0), held as u8 as f32, ms, Curve::Out);
         let pop = motion.pulse((Part::Pop, 0));
-        let (Some(token), Some(i)) = (d.float, d.selected) else {
+        // A mark being drawn is not selected, and is always the last one.
+        let new = matches!(d.drag, Some((_, _, DragKind::Draw))) && held;
+        let i = if new { d.layers.len().checked_sub(1) } else { d.selected };
+        let (Some(token), Some(i)) = (d.float, i) else {
             self.stage.float = None;
             return None;
         };
@@ -1415,9 +1611,20 @@ impl Ui {
     }
     /// The canvas with the picture of `m` drawn on its own.
     unsafe fn moving(&mut self, d: &Doc, m: &Mark, v: R, band: R, lift: f32, alpha: f32) {
-        let (Some(f), Some(image)) = (&self.stage.float, &m.image) else { return };
+        let Some(f) = &self.stage.float else { return };
         f.below.draw(self.dc, band);
         let k = v.2 as f32 / d.base.w as f32;
+        let Some(image) = &m.image.as_ref().filter(|_| m.tool == Tool::Image) else {
+            let saved = SaveDC(self.dc);
+            IntersectClipRect(self.dc, v.0, v.1, v.0 + v.2, v.1 + v.3);
+            m.draw(self.dc, draw::View { k, x: v.0 as f32, y: v.1 as f32 });
+            RestoreDC(self.dc, saved);
+            if let Some(pair) = &f.above {
+                let (top, low) = (v.1.max(band.1), (v.1 + v.3).min(band.1 + band.3));
+                sprite::cover(&mut self.buf, R(v.0, top, v.2, (low - top).max(0)), pair, band.1);
+            }
+            return;
+        };
         let (cx, cy) = m.center();
         let at = Spot {
             cx: v.0 as f32 + cx * k,
@@ -1447,7 +1654,15 @@ impl Ui {
         let edge = fade | INK;
         let sx = v.2 as f32 / d.base.w as f32;
         let sy = v.3 as f32 / d.base.h as f32;
-        if m.tool == Tool::Image {
+        if m.tool == Tool::Arrow {
+            let r = self.u(7);
+            for p in [m.points[0], *m.points.last().unwrap()] {
+                let x = (v.0 as f32 + (p.0 as f32 + 0.5) * sx).round() as i32;
+                let y = (v.1 as f32 + (p.1 as f32 + 0.5) * sy).round() as i32;
+                let face = mix(white, 0xff00_0000 | ACCENT_HOVER, lift);
+                round_argb(dc, R(x - r, y - r, r * 2 + 1, r * 2 + 1), r, face, dark);
+            }
+        } else if m.tool == Tool::Image || m.tool.draws() {
             let b = m.bounds;
             let at = |p: (f32, f32)| (v.0 as f32 + p.0 * sx, v.1 as f32 + p.1 * sy);
             let (cx, cy) = at(m.center());

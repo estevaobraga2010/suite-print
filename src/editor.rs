@@ -1,4 +1,5 @@
 use super::*;
+use draw::*;
 use sprite::Image;
 use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -9,6 +10,7 @@ pub enum Tool {
     Mask,
     Text,
     Image,
+    Eraser,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DragKind {
@@ -16,11 +18,15 @@ pub enum DragKind {
     Move,
     Resize,
     Rotate,
+    /// One end of an arrow: 0 is the start, 1 the head.
+    Tip(usize),
 }
 #[derive(Clone)]
 pub struct Mark {
     pub tool: Tool,
     pub points: Vec<P>,
+    /// Lines of a freehand drawing.
+    pub strokes: Vec<Stroke>,
     pub ink: u32,
     pub width: i32,
     pub style: usize,
@@ -60,32 +66,8 @@ impl Mark {
         let b = *self.points.last().unwrap();
         let r = R::between(a, b);
         match self.tool {
-            Tool::Pen => path(dc, &self.points, self.ink, self.width, self.style),
-            Tool::Arrow => {
-                let angle = ((b.1 - a.1) as f64).atan2((b.0 - a.0) as f64);
-                let length = (self.width * 3 + 12) as f64;
-                let wing = |ang: f64| {
-                    (
-                        b.0 - (ang.cos() * length) as i32,
-                        b.1 - (ang.sin() * length) as i32,
-                    )
-                };
-                path(dc, &[a, b], self.ink, self.width, 0);
-                path(
-                    dc,
-                    &[wing(angle - 0.48), b, wing(angle + 0.48)],
-                    self.ink,
-                    self.width,
-                    0,
-                );
-            }
-            Tool::Box => path(
-                dc,
-                &[a, (a.0, b.1), b, (b.0, a.1), a],
-                self.ink,
-                self.width,
-                0,
-            ),
+            Tool::Pen | Tool::Arrow | Tool::Box => self.draw(dc, View::ONE),
+            Tool::Eraser => {}
             Tool::Mask => fill(dc, r, 0x10171d),
             Tool::Image => {
                 if let Some(im) = &self.image {
@@ -130,7 +112,7 @@ pub struct Pull {
     pub kind: DragKind,
 }
 impl Pull {
-    fn new(kind: DragKind, angle: f32) -> Self {
+    pub fn new(kind: DragKind, angle: f32) -> Self {
         Self { token: next_rev(), on: [false; 3], near: [0.0; 2], angle, kind }
     }
 }
@@ -219,7 +201,8 @@ pub struct Doc {
     pub image: Option<Rc<Image>>,
     pub dirty: bool,
     pub drag: Option<(P, Mark, DragKind)>,
-    text_moved: bool,
+    /// The current drag has already changed something.
+    pub text_moved: bool,
     pub zoom: f64,
     pub pan: P,
     /// Changes whenever `composed` does. Never repeats, not even across documents.
@@ -231,8 +214,24 @@ pub struct Doc {
     /// Zero turns every magnet off.
     pub reach: f32,
     pub pull: Option<Pull>,
+    /// Document pixels in one pixel of the screen.
+    pub grain: f32,
+    /// Shift is down: straight lines, fixed angles and squares.
+    pub strict: bool,
+    /// Level of the brush smoothing, from 0 to 3.
+    pub smoothing: usize,
+    /// Width of the eraser, and whether it takes whole lines.
+    pub rubber: i32,
+    pub whole: bool,
+    /// Where the hand went in the current stroke, evenly spaced.
+    pub raw: Vec<F>,
+    pub began: std::time::Instant,
+    /// When the last stroke ended, while the next may still join it.
+    pub joining: Option<std::time::Instant>,
+    /// Last style used by each tool that has one.
+    styles: [usize; 3],
 }
-fn next_rev() -> usize {
+pub fn next_rev() -> usize {
     use std::sync::atomic::*;
     static REV: AtomicUsize = AtomicUsize::new(1);
     REV.fetch_add(1, Ordering::Relaxed)
@@ -267,6 +266,15 @@ impl Doc {
             float: None,
             reach: 5.0,
             pull: None,
+            grain: 1.0,
+            strict: false,
+            smoothing: 2,
+            rubber: 24,
+            whole: false,
+            raw: vec![],
+            began: std::time::Instant::now(),
+            joining: None,
+            styles: [0; 3],
         })
     }
     pub fn view(&self, area: R) -> R {
@@ -334,6 +342,7 @@ impl Doc {
         Mark {
             tool: self.tool,
             points: vec![p],
+            strokes: vec![],
             ink: self.ink,
             width: self.width,
             style: self.style,
@@ -389,7 +398,7 @@ impl Doc {
         };
         if let Some(items) = src.pop() {
             dst.push(std::mem::replace(&mut self.layers, items));
-            self.selected = None;
+            self.deselect();
             self.drag = None;
             self.dirty = true;
             self.render();
@@ -421,8 +430,8 @@ impl Doc {
     }
     unsafe fn stack(dc: HDC, layers: &mut [Layer]) {
         for l in layers {
-            if l.tool == Tool::Pen {
-                path(dc, &l.points, l.ink, l.width, l.style);
+            if l.tool.draws() {
+                l.draw(dc, View::ONE);
                 continue;
             }
             // Labels need fresh metrics only when created or edited.
@@ -437,14 +446,22 @@ impl Doc {
     pub unsafe fn remove(&mut self) {
         if let Some(i) = self.selected.take() {
             self.checkpoint();
+            self.joining = None;
             self.layers.remove(i);
             self.render();
         }
     }
     pub fn set(&mut self, t: Tool) {
         self.text_moved = false;
+        let slot = |t| [Tool::Pen, Tool::Arrow, Tool::Box].iter().position(|x| *x == t);
+        if let Some(i) = slot(self.tool) {
+            self.styles[i] = self.style;
+        }
+        if let Some(i) = slot(t) {
+            self.style = self.styles[i];
+        }
         self.tool = t;
-        self.selected = None;
+        self.deselect();
         self.drag = None;
         if t != Tool::Image {
             self.image = None;
@@ -476,28 +493,38 @@ impl Doc {
     /// What is being done to a picture or text, once the mouse has really moved.
     pub fn moving(&self) -> Option<DragKind> {
         let (_, _, kind) = self.drag.as_ref()?;
-        (matches!(self.tool, Tool::Image | Tool::Text) && self.text_moved).then_some(*kind)
+        (*kind != DragKind::Draw && self.text_moved).then_some(*kind)
     }
-    /// Tool that owns what is at `p`, if it is a text or a picture.
-    pub fn owner(&self, p: P) -> Option<Tool> {
+    /// Whether `p` is on the selected mark or on one of its handles.
+    pub fn on_selected(&self, p: P) -> bool {
+        let Some(m) = self.selected.and_then(|i| self.layers.get(i)) else { return false };
+        if m.tool == Tool::Text {
+            return Self::text_grip(m).inside(p) || m.bounds.inside(p);
+        }
+        self.grip(p).is_some_and(|g| Some(g.0) == self.selected)
+    }
+    /// The mark that answers to the mouse at `p`.
+    pub fn top(&self, p: P) -> Option<usize> {
         // The handles of the selected one stick out and come first.
-        if let Some(m) = self.selected.and_then(|i| self.layers.get(i)) {
-            if m.tool == Tool::Text && Self::text_grip(m).inside(p) {
-                return Some(Tool::Text);
-            }
-            if matches!(self.grip(p), Some((_, DragKind::Resize | DragKind::Rotate))) {
-                return Some(Tool::Image);
+        if let Some(i) = self.selected.and_then(|i| self.layers.get(i).map(|_| i)) {
+            let m = &self.layers[i];
+            let handle = matches!(self.grip(p), Some((_, k)) if k != DragKind::Move);
+            if handle || m.tool == Tool::Text && Self::text_grip(m).inside(p) {
+                return Some(i);
             }
         }
-        let top = self.layers.iter().rev().find(|m| match m.tool {
+        self.layers.iter().rposition(|m| match m.tool {
             Tool::Text => m.bounds.inside(p),
             Tool::Image => {
                 let (lx, ly) = m.local(p);
                 lx.abs() <= m.bounds.2 as f32 / 2.0 && ly.abs() <= m.bounds.3 as f32 / 2.0
             }
+            // A filled rectangle is also a place to write on.
+            Tool::Box if self.tool == Tool::Text => m.edge(float(p), 6.0 * self.grain),
+            // Only the ink counts: inside a circle or a frame there is room to draw.
+            t if t.draws() => m.touched(float(p), float(p), 6.0 * self.grain),
             _ => false,
-        });
-        top.map(|m| m.tool)
+        })
     }
     fn text_grip(m: &Mark) -> R {
         let r = m.bounds;
@@ -505,12 +532,30 @@ impl Doc {
     }
     /// The picture at `p` and what dragging from there does to it.
     pub fn grip(&self, p: P) -> Option<(usize, DragKind)> {
-        let image = |i: &usize| self.layers.get(*i).is_some_and(|m| m.tool == Tool::Image);
-        if let Some(i) = self.selected.filter(image) {
+        let solid = |i: &usize| {
+            self.layers.get(*i).is_some_and(|m| m.tool == Tool::Image || m.tool.draws())
+        };
+        if let Some(i) = self.selected.filter(solid) {
             let m = &self.layers[i];
+            if m.tool == Tool::Arrow {
+                let far = |q: P| ((p.0 - q.0) as f32).hypot((p.1 - q.1) as f32);
+                let ends = [m.points[0], *m.points.last().unwrap()].map(far);
+                let nearest = (ends[1] <= ends[0]) as usize;
+                // Short arrows keep room in the middle to be moved.
+                let len = far(m.points[0]).max(far(*m.points.last().unwrap()));
+                if ends[nearest] <= (12.0 * self.grain).min(len.max(12.0)) {
+                    return Some((i, DragKind::Tip(nearest)));
+                }
+                return m.touched(float(p), float(p), 8.0 * self.grain).then_some((i, DragKind::Move));
+            }
             let (lx, ly) = m.local(p);
             let (hw, hh) = (m.bounds.2 as f32 / 2.0, m.bounds.3 as f32 / 2.0);
-            let handle_r = 16.0_f32;
+            // Small drawings keep room in the middle to be moved.
+            let handle_r = if m.tool == Tool::Image {
+                16.0_f32
+            } else {
+                (12.0 * self.grain).min(hw.min(hh) * 0.7)
+            };
             let rot_dist = (m.bounds.2.max(m.bounds.3) as f32 * 0.08).clamp(24.0, 48.0);
             // Rotation handle above top-center
             if (lx).hypot(ly + hh + rot_dist) <= handle_r + 6.0 {
@@ -525,6 +570,9 @@ impl Doc {
             if lx.abs() <= hw && ly.abs() <= hh {
                 return Some((i, DragKind::Move));
             }
+        }
+        if self.tool != Tool::Image {
+            return None;
         }
         // Another picture
         let i = self.layers.iter().rposition(|m| {
@@ -570,17 +618,43 @@ impl Doc {
             }
             return false;
         }
-        let mark = self.mark(p);
+        let mut mark = self.mark(p);
+        if self.tool == Tool::Eraser {
+            self.deselect();
+            self.drag = Some((p, mark, DragKind::Draw));
+            self.erase(p, p);
+            return false;
+        }
+        if let Some((i, kind)) = self.grip(p) {
+            self.hold(p, i, kind);
+            return false;
+        }
+        self.selected = None;
+        if self.tool == Tool::Pen {
+            self.raw = vec![float(p)];
+            self.began = std::time::Instant::now();
+            let (ink, width, style) = (self.ink, self.width, self.style);
+            mark.strokes = vec![Stroke { points: self.raw.clone(), ink, width, style }];
+        }
+        mark.fit();
         self.checkpoint();
+        self.pull = None;
         self.drag = Some((p, mark.clone(), DragKind::Draw));
         self.layers.push(Rc::new(mark));
-        self.render();
+        // The screen draws the new mark alone; the document follows on release.
+        self.float = Some(next_rev());
         false
     }
     pub unsafe fn motion(&mut self, p: P) {
         let Some((start, orig, kind)) = self.drag.clone() else {
             return;
         };
+        let end = self.exact(self.tool, start, p);
+        if self.tool == Tool::Eraser {
+            self.drag = Some((p, orig, kind));
+            self.erase(start, p);
+            return;
+        }
         if self.tool == Tool::Text {
             let Some(i) = self.selected else { return };
             let (dx, dy) = (p.0 - start.0, p.1 - start.1);
@@ -607,8 +681,11 @@ impl Doc {
                 self.text_moved = true;
             }
             self.layers[i] = Rc::new(mark);
-        } else if self.tool == Tool::Image {
+        } else if kind != DragKind::Draw {
             let Some(i) = self.selected else { return };
+            if p == start && !self.text_moved {
+                return;
+            }
             let mut mark = orig.clone();
             let (cx, cy) = orig.center();
             match kind {
@@ -619,13 +696,34 @@ impl Doc {
                     }
                     mark.bounds.0 = (orig.bounds.0 + dx).clamp(-orig.bounds.2 + 12, self.base.w - 12);
                     mark.bounds.1 = (orig.bounds.1 + dy).clamp(-orig.bounds.3 + 12, self.base.h - 12);
-                    mark.bounds = self.center(mark.bounds);
-                    mark.points[0] = (mark.bounds.0, mark.bounds.1);
+                    let to = self.center(mark.bounds);
+                    if mark.tool == Tool::Image {
+                        mark.bounds = to;
+                        mark.points[0] = (to.0, to.1);
+                    } else {
+                        mark.bounds = orig.bounds;
+                        mark.move_to((to.0, to.1));
+                    }
                 }
+                DragKind::Tip(n) => {
+                    let n = if n == 0 { 0 } else { mark.points.len() - 1 };
+                    if mark.points.len() < 2 {
+                        mark.points.push(mark.points[0]);
+                    }
+                    let other = mark.points[if n == 0 { mark.points.len() - 1 } else { 0 }];
+                    mark.points[n] = self.exact(Tool::Arrow, other, p);
+                    mark.fit();
+                }
+                DragKind::Resize if mark.tool == Tool::Box => mark.stretch(start, p, self.strict),
                 DragKind::Resize => {
                     let orig_dist = ((start.0 as f32 - cx).hypot(start.1 as f32 - cy)).max(8.0);
                     let cur_dist = ((p.0 as f32 - cx).hypot(p.1 as f32 - cy)).max(8.0);
                     let ratio = (cur_dist / orig_dist).clamp(0.1, 8.0);
+                    if mark.tool == Tool::Pen {
+                        mark.grow(ratio);
+                        self.changed(i, mark);
+                        return;
+                    }
                     let nw = ((orig.bounds.2 as f32 * ratio).round() as i32)
                         .clamp(16, self.base.w * 4);
                     let nh = ((orig.bounds.3 as f32 * ratio).round() as i32)
@@ -654,31 +752,42 @@ impl Doc {
                 }
                 DragKind::Draw => return,
             }
-            if !self.text_moved {
-                self.checkpoint();
-                self.text_moved = true;
-            }
-            self.layers[i] = Rc::new(mark);
-            // The screen moves the picture alone; the document follows on release.
+            self.changed(i, mark);
+            return;
+        } else if self.tool == Tool::Pen {
+            self.trace(float(p));
             return;
         } else if let Some(last) = self.layers.last_mut() {
             let mark = Rc::make_mut(last);
-            if mark.points.last() == Some(&p) {
-                return;
-            }
-            if mark.tool != Tool::Pen {
-                mark.points.truncate(1)
-            }
-            mark.points.push(p);
+            mark.points.truncate(1);
+            mark.points.push(end);
+            mark.fit();
+            return;
         }
         self.render();
     }
+    /// One more step of a drag. The screen moves the mark alone; the document
+    /// follows on release.
+    fn changed(&mut self, i: usize, mark: Mark) {
+        if !self.text_moved {
+            self.checkpoint();
+            self.text_moved = true;
+        }
+        self.layers[i] = Rc::new(mark);
+    }
 
     pub unsafe fn finish(&mut self) {
-        let picture = self.tool == Tool::Image && self.text_moved;
-        self.drag = None;
-        self.text_moved = false;
-        if picture {
+        let kind = self.drag.take().map(|d| d.2);
+        let moved = std::mem::take(&mut self.text_moved);
+        if matches!(self.tool, Tool::Text | Tool::Eraser) {
+            return;
+        }
+        if kind == Some(DragKind::Draw) {
+            if self.tool == Tool::Pen {
+                self.join();
+            }
+            self.render();
+        } else if moved {
             let float = self.float;
             self.render();
             self.float = float;
