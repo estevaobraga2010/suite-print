@@ -186,7 +186,7 @@ pub struct Doc {
     pub base: Surface,
     pub composed: Surface,
     pub layers: Vec<Layer>,
-    undo: Vec<Vec<Layer>>,
+    pub undo: Vec<Vec<Layer>>,
     redo: Vec<Vec<Layer>>,
     pub selected: Option<usize>,
     pub tool: Tool,

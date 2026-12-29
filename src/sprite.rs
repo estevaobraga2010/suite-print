@@ -26,8 +26,20 @@ impl Drop for Image {
 }
 impl Image {
     pub unsafe fn open(path: &Path) -> Option<Self> {
+        // From a copy in memory: GDI+ keeps a file it opened locked for as long as
+        // the picture lives, clones included.
+        let data = fs::read(path).ok()?;
+        let stream = SHCreateMemStream(data.as_ptr(), data.len() as u32);
+        if stream.is_null() {
+            return None;
+        }
         let mut im = null_mut();
-        if gp::GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut im) != 0 {
+        let failed = gp::GdipLoadImageFromStream(stream.cast(), &mut im) != 0;
+        // IUnknown::Release, the third function of any COM object.
+        type Release = unsafe extern "system" fn(*mut std::ffi::c_void) -> u32;
+        let release: Release = std::mem::transmute(*(*stream.cast::<*const *const std::ffi::c_void>()).add(2));
+        release(stream.cast());
+        if failed {
             return None;
         }
         // Turn it upright first: width and height must be the shown ones.
@@ -39,7 +51,6 @@ impl Image {
         gp::GdipGetImageWidth(im, &mut w);
         gp::GdipGetImageHeight(im, &mut h);
         let mut clone = null_mut();
-        // Materialize the image in memory so the source file can be moved or deleted.
         let ok = w > 0
             && h > 0
             && w as u64 * h as u64 <= 100_000_000

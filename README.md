@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/vers%C3%A3o-2.3.0-2B65FF" alt="Versão 2.3.0">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-2.4.0-2B65FF" alt="Versão 2.4.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2B65FF" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/feito%20em-Rust-FF2D46" alt="Feito em Rust">
   <img src="https://img.shields.io/badge/idiomas-5-00E676" alt="5 idiomas">
@@ -85,7 +85,7 @@ Depois de [compilar](#desenvolvimento), mantenha `Suite Print.exe` e a pasta `Me
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F9</kbd> | Ligar ou desligar o replay |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F10</kbd> | Salvar os últimos segundos |
 
-Todos podem ser trocados no aplicativo. As teclas do editor estão no [manual](docs/MANUAL.md#capturar-e-editar).
+Todos podem ser trocados no aplicativo: clique no atalho e pressione o comando que quiser. As teclas do editor estão no [manual](docs/MANUAL.md#capturar-e-editar).
 
 ## Desenvolvimento
 

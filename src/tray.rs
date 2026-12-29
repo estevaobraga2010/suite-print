@@ -110,7 +110,7 @@ impl Tray {
         t
     }
     fn room(&self) -> i32 {
-        (ROOM as f64 * self.scale).round() as i32
+        room(self.scale)
     }
     unsafe fn canvas(&mut self, w: i32, h: i32) -> Option<Ui> {
         let buf = Surface::new(w, h)?;
@@ -154,70 +154,7 @@ impl Tray {
         self.hits = std::mem::take(&mut ui.hits);
         std::mem::swap(&mut self.stage, &mut ui.stage);
         let zoom = if self.stage.motion.reduced { 1. } else { lerp(0.84, 1., v) };
-        self.lay(&ui.buf, zoom, v)
-    }
-    /// The card with round corners and shadow, scaled around `origin`, in
-    /// premultiplied colours with transparency.
-    unsafe fn lay(&self, card: &Surface, zoom: f32, alpha: f32) -> Option<Surface> {
-        let room = self.room();
-        let (cw, ch) = (card.w as f32, card.h as f32);
-        let mut out = Surface::new(card.w + room * 2, card.h + room * 2)?;
-        let k = self.scale as f32;
-        let (rad, fall) = (ROUND as f32 * k, 3. * k);
-        let reach = room as f32 - fall - 1.;
-        let left = room as f32 + cw * (1. - zoom) * self.origin.0;
-        let top = room as f32 + ch * (1. - zoom) * self.origin.1;
-        // Distance to the outline: negative inside.
-        let edge = |x: f32, y: f32| {
-            let qx = (x - cw / 2.).abs() - (cw / 2. - rad);
-            let qy = (y - ch / 2.).abs() - (ch / 2. - rad);
-            let out = if qx > 0. && qy > 0. { qx.hypot(qy) } else { qx.max(qy) };
-            (out - rad) * zoom
-        };
-        let src = card.view();
-        let (w, stride) = (out.w as usize, card.w as usize);
-        for (j, line) in out.pixels().chunks_exact_mut(w).enumerate() {
-            let y = (j as f32 + 0.5 - top) / zoom;
-            for (i, p) in line.iter_mut().enumerate() {
-                let x = (i as f32 + 0.5 - left) / zoom;
-                let cover = (0.5 - edge(x, y)).clamp(0., 1.);
-                let mut color = 0;
-                let mut shade = 0.;
-                if cover > 0. {
-                    let u = (x - 0.5).clamp(0., cw - 1.);
-                    let v = (y - 0.5).clamp(0., ch - 1.);
-                    let (c, r) = (u as usize, v as usize);
-                    let (c2, r2) = ((c + 1).min(stride - 1), (r + 1).min(card.h as usize - 1));
-                    let (fu, fv) = ((u.fract() * 256.) as u32, (v.fract() * 256.) as u32);
-                    let a = blend(src[r * stride + c], src[r * stride + c2], fu);
-                    let b = blend(src[r2 * stride + c], src[r2 * stride + c2], fu);
-                    color = blend(a, b, fv);
-                }
-                if cover < 1. {
-                    let d = edge(x, y - fall / zoom).max(0.);
-                    let near = (1. - d / reach).clamp(0., 1.);
-                    shade = near * near * 0.5;
-                }
-                let solid = ((cover + (1. - cover) * shade) * alpha * 255.).round() as u32;
-                let t = (cover * alpha * 256.) as u32;
-                *p = solid << 24 | blend(0, color & 0xff_ffff, t) & 0xff_ffff;
-            }
-        }
-        Some(out)
-    }
-    unsafe fn show(&self, s: &Surface) {
-        let room = self.room();
-        let at = POINT { x: self.at.0 - room, y: self.at.1 - room };
-        let size = SIZE { cx: s.w, cy: s.h };
-        let zero = POINT { x: 0, y: 0 };
-        let mix = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        GdiFlush();
-        UpdateLayeredWindow(self.hwnd, null_mut(), &at, &size, s.dc, &zero, 0, &mix, ULW_ALPHA);
+        lay(&ui.buf, self.scale, ROUND, self.origin, zoom, v)
     }
     fn hit(&self) -> usize {
         self.hits.iter().find(|h| h.1.inside(self.mouse)).map_or(0, |h| h.0)
@@ -297,6 +234,74 @@ impl Tray {
         self.dirty = true;
         Some(0)
     }
+}
+/// Pixels around a floating card, for its shadow.
+pub(super) fn room(scale: f64) -> i32 {
+    (ROOM as f64 * scale).round() as i32
+}
+/// The card with round corners and shadow, scaled around `origin`, in
+/// premultiplied colours with transparency.
+pub(super) unsafe fn lay(card: &Surface, scale: f64, round: i32, origin: (f32, f32), zoom: f32, alpha: f32) -> Option<Surface> {
+    let room = room(scale);
+    let (cw, ch) = (card.w as f32, card.h as f32);
+    let mut out = Surface::new(card.w + room * 2, card.h + room * 2)?;
+    let k = scale as f32;
+    let (rad, fall) = (round as f32 * k, 3. * k);
+    let reach = room as f32 - fall - 1.;
+    let left = room as f32 + cw * (1. - zoom) * origin.0;
+    let top = room as f32 + ch * (1. - zoom) * origin.1;
+    // Distance to the outline: negative inside.
+    let edge = |x: f32, y: f32| {
+        let qx = (x - cw / 2.).abs() - (cw / 2. - rad);
+        let qy = (y - ch / 2.).abs() - (ch / 2. - rad);
+        let out = if qx > 0. && qy > 0. { qx.hypot(qy) } else { qx.max(qy) };
+        (out - rad) * zoom
+    };
+    let src = card.view();
+    let (w, stride) = (out.w as usize, card.w as usize);
+    for (j, line) in out.pixels().chunks_exact_mut(w).enumerate() {
+        let y = (j as f32 + 0.5 - top) / zoom;
+        for (i, p) in line.iter_mut().enumerate() {
+            let x = (i as f32 + 0.5 - left) / zoom;
+            let cover = (0.5 - edge(x, y)).clamp(0., 1.);
+            let mut color = 0;
+            let mut shade = 0.;
+            if cover > 0. {
+                let u = (x - 0.5).clamp(0., cw - 1.);
+                let v = (y - 0.5).clamp(0., ch - 1.);
+                let (c, r) = (u as usize, v as usize);
+                let (c2, r2) = ((c + 1).min(stride - 1), (r + 1).min(card.h as usize - 1));
+                let (fu, fv) = ((u.fract() * 256.) as u32, (v.fract() * 256.) as u32);
+                let a = blend(src[r * stride + c], src[r * stride + c2], fu);
+                let b = blend(src[r2 * stride + c], src[r2 * stride + c2], fu);
+                color = blend(a, b, fv);
+            }
+            if cover < 1. {
+                let d = edge(x, y - fall / zoom).max(0.);
+                let near = (1. - d / reach).clamp(0., 1.);
+                shade = near * near * 0.5;
+            }
+            let solid = ((cover + (1. - cover) * shade) * alpha * 255.).round() as u32;
+            let t = (cover * alpha * 256.) as u32;
+            *p = solid << 24 | blend(0, color & 0xff_ffff, t) & 0xff_ffff;
+        }
+    }
+    Some(out)
+}
+/// Puts a frame made by `lay` on the screen, the card at `at`.
+pub(super) unsafe fn show(hwnd: HWND, at: P, scale: f64, s: &Surface) {
+    let room = room(scale);
+    let at = POINT { x: at.0 - room, y: at.1 - room };
+    let size = SIZE { cx: s.w, cy: s.h };
+    let zero = POINT { x: 0, y: 0 };
+    let mix = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    GdiFlush();
+    UpdateLayeredWindow(hwnd, null_mut(), &at, &size, s.dc, &zero, 0, &mix, ULW_ALPHA);
 }
 impl Ui {
     unsafe fn tray(&mut self, rows: &[Row]) {
@@ -408,7 +413,7 @@ pub unsafe fn tray_frame() -> bool {
         }
         let frame = t.frame();
         if let Some(s) = &frame {
-            t.show(s);
+            show(t.hwnd, t.at, t.scale, s);
         }
         Some(frame.is_some())
     });

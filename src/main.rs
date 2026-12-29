@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*, GdiPlus as gp},
     System::{LibraryLoader::*, SystemInformation::*, Threading::*},
-    UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+    UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 mod bindings;
 use bindings::*;
@@ -43,7 +43,7 @@ use platform::*;
 mod studio;
 mod ui;
 use studio::*;
-use ui::{News, Picker, Toast, Topic, TOAST_TIMER};
+use ui::{Files, News, Palette, Picker, Toast, Topic, TOAST_TIMER};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 
 #[derive(PartialEq, Eq, Copy, Clone)]
@@ -146,6 +146,10 @@ struct App {
     popup: Option<Popup>,
     dialog: Option<Dialog>,
     picker: Option<Picker>,
+    palette: Option<Palette>,
+    files: Option<Files>,
+    /// Folder last used to insert and to save.
+    files_at: [Option<PathBuf>; 2],
     fonts: Rc<Vec<String>>,
     toasts: Vec<Toast>,
     toast_id: usize,
@@ -227,6 +231,9 @@ impl App {
             popup: None,
             dialog: None,
             picker: None,
+            palette: None,
+            files: None,
+            files_at: [None, None],
             fonts: Rc::default(),
             toasts: vec![],
             toast_id: 0,
@@ -248,8 +255,8 @@ impl App {
     }
     unsafe fn apply(&mut self, save: bool) {
         self.error = true;
-        if self.mods == 0 && (65..=90).contains(&self.key) {
-            self.status = self.cfg.s(8).into();
+        if !key_ok(self.key) {
+            self.status = names(5, self.cfg.lang).into();
             return;
         }
         if save
@@ -747,6 +754,7 @@ impl App {
             KEY_MENU => {
                 if let Some(d) = self.studio.hot.draft.as_mut() {
                     d.binding.key = chosen as u32;
+                    d.waiting = false;
                     d.error.clear();
                 }
             }
@@ -779,6 +787,8 @@ impl App {
         }
         self.close_popup();
         self.close_picker();
+        self.palette = None;
+        self.files = None;
         self.dialog = None;
         self.shot = None;
         self.back = None;
@@ -793,6 +803,36 @@ impl App {
             self.settings()
         }
     }
+    /// A card is open over the editor and takes the mouse and the keys.
+    fn carded(&self) -> bool {
+        self.picker.is_some() || self.palette.is_some() || self.files.is_some()
+    }
+    unsafe fn save_to(&mut self, path: &Path) {
+        let Some(d) = self.doc.as_mut() else { return };
+        d.finish();
+        let ok = d.composed.save(path);
+        if ok {
+            d.dirty = false
+        }
+        self.notice = format!("{}{}", self.cfg.s(if ok { 44 } else { 45 }), path.display());
+        if ok {
+            self.done(27);
+        } else {
+            let msg = self.notice.clone();
+            self.warn(&msg);
+        }
+        self.redraw();
+    }
+    unsafe fn insert_from(&mut self, path: &Path) {
+        let Some(d) = self.doc.as_mut() else { return };
+        if let Some(im) = Image::open(path) {
+            d.insert_image_centered(Rc::new(im));
+            self.stage.motion.kick((Part::Pop, 0), 380.);
+        } else {
+            self.notice = format!("{}{}", self.cfg.s(35), path.display());
+        }
+        self.redraw();
+    }
     unsafe fn confirm_dialog(&mut self) {
         let Some(dlg) = self.dialog.take() else {
             return;
@@ -805,6 +845,8 @@ impl App {
     unsafe fn warn(&mut self, msg: &str) {
         self.close_popup();
         self.close_picker();
+        self.close_palette();
+        self.close_files();
         self.dialog = Some(Dialog {
             title: "Suite Print".into(),
             body: msg.into(),
@@ -821,6 +863,11 @@ impl App {
         }
         if self.picker.is_some() {
             self.close_picker();
+            return;
+        }
+        if self.palette.is_some() || self.files.is_some() {
+            self.close_palette();
+            self.close_files();
             return;
         }
         if self.dialog.is_some() {
@@ -952,10 +999,6 @@ impl App {
             self.toggle_full();
             return;
         }
-        // Saving goes back to a normal window, where its dialog belongs.
-        if id == 27 {
-            self.leave_full();
-        }
         if id == DIALOG_OK {
             self.confirm_dialog();
             return;
@@ -969,7 +1012,10 @@ impl App {
             self.dismiss(id);
             return;
         }
-        if self.picker.is_some() && self.picker_action(id) {
+        if self.picker.is_some() && self.picker_action(id)
+            || self.palette.is_some() && self.palette_action(id)
+            || self.files.is_some() && self.files_action(id)
+        {
             return;
         }
         if id >= MENU_ITEM {
@@ -985,7 +1031,7 @@ impl App {
                     self.cfg.delay = ui::DELAYS[id - ui::DELAY];
                     self.persist("delay.txt", &self.cfg.delay.to_string());
                 }
-                KEY_CTRL..=KEY_SAVE => {
+                KEY_CTRL..=KEY_RECORD => {
                     self.edit_key(id, p);
                     return;
                 }
@@ -1083,14 +1129,8 @@ impl App {
             SPLIT => d.split_up(),
             20..=24 => d.set([Tool::Pen, Tool::Arrow, Tool::Box, Tool::Mask, Tool::Text][id - 20]),
             25 => {
-                if let Some(p) = file(hwnd, &self.cfg, false) {
-                    if let Some(im) = Image::open(&p) {
-                        d.insert_image_centered(Rc::new(im));
-                        self.stage.motion.kick((Part::Pop, 0), 380.);
-                    } else {
-                        self.notice = format!("{}{}", self.cfg.s(35), p.display());
-                    }
-                }
+                self.open_files(false);
+                return;
             }
             26 => {
                 d.finish();
@@ -1104,38 +1144,15 @@ impl App {
             }
             27 => {
                 d.finish();
-                if let Some(p) = file(hwnd, &self.cfg, true) {
-                    let ok = d.composed.save(&p);
-                    if ok {
-                        d.dirty = false
-                    }
-                    self.notice =
-                        format!("{}{}", self.cfg.s(if ok { 44 } else { 45 }), p.display());
-                    if ok {
-                        self.done(27);
-                    } else {
-                        let msg = self.notice.clone();
-                        self.warn(&msg);
-                    }
-                }
+                self.open_files(true);
+                return;
             }
             28 | 29 => d.history(id == 29),
-            30 | 70..=75 => {
-                if let Some(c) = if id == 30 {
-                    color(hwnd, d.ink)
-                } else {
-                    Some(SWATCHES[id - 70])
-                } {
-                    d.ink = c;
-                    if let Some(i) = d.selected {
-                        d.checkpoint();
-                        let m = Rc::make_mut(&mut d.layers[i]);
-                        m.ink = c;
-                        m.strokes.iter_mut().for_each(|s| s.ink = c);
-                        d.render();
-                    }
-                }
+            30 => {
+                self.open_palette();
+                return;
             }
+            70..=75 => self.set_ink(SWATCHES[id - 70], false),
             31 => {
                 let lang = self.cfg.lang;
                 let items = match d.tool {
@@ -1237,6 +1254,12 @@ impl App {
             if self.pressed == FONT_BAR && msg == WM_MOUSEMOVE {
                 self.picker_drag(p.1);
             }
+            if self.pressed == ui::FILE_BAR && msg == WM_MOUSEMOVE {
+                self.files_drag(p.1);
+            }
+            if matches!(self.pressed, ui::PAL_BOARD | ui::PAL_HUE) && matches!(msg, WM_MOUSEMOVE | WM_LBUTTONUP) {
+                self.palette_drag(self.pressed, p, msg == WM_MOUSEMOVE);
+            }
             if self.pressed == SIZE_BAR && msg == WM_MOUSEMOVE {
                 self.size_drag(p.0, false);
             }
@@ -1262,8 +1285,18 @@ impl App {
                 self.close_picker();
                 return;
             }
+            if self.palette.is_some() && hit == 0 {
+                self.close_palette();
+                return;
+            }
             if hit == FONT_BAR {
                 self.picker_drag(p.1);
+            }
+            if hit == ui::FILE_BAR {
+                self.files_drag(p.1);
+            }
+            if matches!(hit, ui::PAL_BOARD | ui::PAL_HUE) {
+                self.palette_drag(hit, p, true);
             }
             if hit == SIZE_BAR && self.input.is_null() {
                 self.size_drag(p.0, true);
@@ -1279,11 +1312,11 @@ impl App {
                 self.redraw();
                 return;
             }
-            if !self.input.is_null() || self.dialog.is_some() {
+            if !self.input.is_null() || self.dialog.is_some() || self.files.is_some() {
                 return;
             }
         }
-        if self.mode != Mode::Editor || !self.input.is_null() || self.dialog.is_some() || self.popup.is_some() || self.picker.is_some() {
+        if self.mode != Mode::Editor || !self.input.is_null() || self.dialog.is_some() || self.popup.is_some() || self.carded() {
             return;
         }
         let d = self.doc.as_mut().unwrap();
@@ -1408,6 +1441,16 @@ impl App {
             self.picker_key(key);
             return;
         }
+        if self.palette.is_some() {
+            if key == 13 || key == 27 {
+                self.close_palette();
+            }
+            return;
+        }
+        if self.files.is_some() {
+            self.files_key(key);
+            return;
+        }
         if self.dialog.is_some() {
             if key == 27 {
                 self.dialog = None;
@@ -1492,6 +1535,7 @@ impl App {
                     self.studio.hot.draft = None;
                     ShowWindow(hwnd, SW_HIDE);
                 } else if w != SIZE_MINIMIZED as usize {
+                    self.palette = None;
                     // A menu would be left where its button was.
                     if self.mode == Mode::Settings {
                         self.popup = None;
@@ -1550,6 +1594,11 @@ impl App {
                 if l & (1 << 30) == 0 {
                     self.capture_key(msg, w, l);
                 }
+            }
+            WM_KEYUP | WM_SYSKEYUP if self.studio.hot.draft.is_some() && self.popup.is_none() => self.key_up(w),
+            WM_KILLFOCUS if self.studio.hot.draft.is_some() => {
+                self.hold_keys(0);
+                return None;
             }
             WM_HOTKEY if self.studio.hot.draft.is_some() && GetForegroundWindow() == hwnd => {
                 self.capture_key(msg, w, l)
@@ -1615,6 +1664,8 @@ impl App {
                 }
             }
             WM_MOUSEWHEEL if self.picker.is_some() => self.picker_wheel((w >> 16) as i16 > 0),
+            WM_MOUSEWHEEL if self.palette.is_some() => {}
+            WM_MOUSEWHEEL if self.files.is_some() => self.files_wheel((w >> 16) as i16 > 0),
             WM_MOUSEWHEEL if self.mode == Mode::Editor => {
                 let (area, p, turn) = (self.area(), self.mouse, (w >> 16) as i16);
                 let closer = turn > 0;
@@ -1634,14 +1685,17 @@ impl App {
             WM_KEYDOWN if w == VK_F11 as usize && l & (1 << 30) != 0 => {}
             WM_KEYDOWN => self.keyboard(w),
             WM_CHAR if self.picker.is_some() => self.picker_type(w),
+            WM_CHAR if self.palette.is_some() => self.palette_type(w),
+            WM_CHAR if self.files.is_some() => self.files_type(w),
+            ui::ANSWER => self.files_answer(),
             WM_SETCURSOR if (l & 0xffff) == HTCLIENT as isize => {
                 let cursor = if self.mode == Mode::Selection {
                     IDC_CROSS
-                } else if self.hit(self.mouse) == FONT_CARD {
+                } else if matches!(self.hit(self.mouse), FONT_CARD | ui::PAL_CARD | ui::FILE_CARD) {
                     IDC_ARROW
                 } else if self.hit(self.mouse) > 0 {
                     IDC_HAND
-                } else if self.picker.is_some() {
+                } else if self.carded() {
                     IDC_ARROW
                 } else if self.mode == Mode::Editor && self.input.is_null() {
                     self.canvas_cursor()
@@ -1655,6 +1709,9 @@ impl App {
                 if self.mode == Mode::Settings && !self.waiting {
                     self.settings()
                 } else {
+                    if IsIconic(hwnd) != 0 {
+                        ShowWindow(hwnd, SW_RESTORE);
+                    }
                     SetForegroundWindow(hwnd);
                 }
             }
@@ -1812,18 +1869,19 @@ fn main() {
             wide("Local\\ScreenShotGlass.Open.6FD09C43").as_ptr(),
         );
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            let prev = FindWindowW(class.as_ptr(), null());
-            if !prev.is_null() {
-                PostMessageW(prev, WAKE, 0, 0);
-            } else {
-                SetEvent(event);
-                MessageBoxW(
-                    null_mut(),
-                    wide(Prefs::load().s(68)).as_ptr(),
-                    wide("Suite Print").as_ptr(),
-                    MB_OK,
-                );
+            // The other one may still be opening its window.
+            for _ in 0..15 {
+                let prev = FindWindowW(class.as_ptr(), null());
+                if !prev.is_null() {
+                    // Only who has the focus can give it away.
+                    AllowSetForegroundWindow(u32::MAX);
+                    PostMessageW(prev, WAKE, 0, 0);
+                    return;
+                }
+                Sleep(100);
             }
+            SetEvent(event);
+            ui::notice(Prefs::load().lang);
             return;
         }
         let instance = GetModuleHandleW(null());

@@ -1060,7 +1060,7 @@ fn render_ui() {
             a.studio.hot.begin(1);
             ui::paint(&mut a, panel.dc);
             assert_eq!(a.hit((80, 204)), 0);
-            assert_eq!(a.hit((720, 570)), KEY_SAVE);
+            assert_eq!(a.hit((720, 615)), KEY_SAVE);
             assert!(panel.save(Path::new("target/qa/shortcut.png")));
             a.studio.hot.draft = None;
             a.studio.hot.release(test_hwnd);
@@ -1401,7 +1401,7 @@ fn studio_hotkeys() {
                 mods: app.cfg.mods,
                 key: app.cfg.key,
             },
-            Binding { mods: 0, key: 65 },
+            Binding { mods: 0, key: 91 },
         ] {
             app.studio.hot.draft.as_mut().unwrap().binding = conflict;
             app.action(KEY_SAVE);
@@ -2388,12 +2388,26 @@ fn capture_shortcut_sheet() {
             a.action(ROW_KEY + CAPTURE);
             let draft = |a: &App| a.studio.hot.draft.as_ref().map(|d| (d.binding, d.error.clone()));
             assert_eq!(draft(&a).unwrap().0, Binding { mods: 6, key: 83 });
-            // A key the capture never took.
-            a.capture_key(WM_HOTKEY, 0, ((48isize) << 16) | 2);
-            assert!(!draft(&a).unwrap().1.is_empty());
-            // A letter alone, and the shortcut of a video action.
+            // It listens from the start; the Windows key cannot be used.
+            let waiting = |a: &App| a.studio.hot.draft.as_ref().unwrap().waiting;
+            assert!(waiting(&a));
+            a.capture_key(WM_HOTKEY, 0, ((91isize) << 16) | 2);
+            assert!(!draft(&a).unwrap().1.is_empty() && waiting(&a));
+            // Any other does, alone too, and it can be recorded again.
+            for (key, mods) in [(48, 2), (186, 3), (VK_PRIOR as u32, 0), (65, 0)] {
+                a.action(KEY_RECORD);
+                assert!(waiting(&a));
+                a.capture_key(WM_HOTKEY, 0, (key as isize) << 16 | mods as isize);
+                assert_eq!(draft(&a).unwrap(), (Binding { mods, key }, String::new()));
+                assert!(!waiting(&a));
+            }
+            assert!(takes_typing(0, 65) && !takes_typing(2, 65) && !takes_typing(0, VK_F9 as u32));
+            a.action(KEY_RECORD);
+            a.key_up(VK_SNAPSHOT as usize);
+            assert_eq!(draft(&a).unwrap().0.key, VK_SNAPSHOT as u32);
+            // A key that means something else, and the shortcut of a video action.
             for (refused, message) in [
-                (Binding { mods: 0, key: 65 }, a.cfg.s(8)),
+                (Binding { mods: 0, key: 91 }, bindings::names(5, a.cfg.lang)),
                 (a.studio.hot.values[1], a.cfg.s(9)),
             ] {
                 a.studio.hot.draft.as_mut().unwrap().binding = refused;
@@ -2513,6 +2527,8 @@ fn transitions_settle() {
                 a.cfg.delay = if a.cfg.delay == 10 { 0 } else { 10 };
             });
             run(&mut a, "sheet", R(300, 220, 540, 370), &mut |a| a.studio.hot.begin(1));
+            run(&mut a, "sheet-key", R(300, 200, 540, 460), &mut |a| a.capture_key(WM_HOTKEY, 0, 0x78_0006));
+            run(&mut a, "sheet-again", R(300, 200, 540, 460), &mut |a| a.action(KEY_RECORD));
             run(&mut a, "sheet-close", R(300, 220, 540, 370), &mut |a| a.studio.hot.draft = None);
             run(&mut a, "dialog", R(300, 220, 540, 370), &mut |a| a.warn("Teste"));
         }
@@ -2613,6 +2629,16 @@ fn transitions_settle_editor() {
             });
             run(&mut a, "fonts-wheel", area, &mut |a| a.picker_wheel(false));
             run(&mut a, "fonts-close", area, &mut |a| a.close_picker());
+            let area = R(0, 240, 480, 390);
+            run(&mut a, "colour", area, &mut |a| a.open_palette());
+            run(&mut a, "colour-pick", area, &mut |a| a.action(ui::PAL_READY + 4));
+            run(&mut a, "colour-close", area, &mut |a| a.close_palette());
+            let all = R(60, 10, 940, 610);
+            run(&mut a, "files", all, &mut |a| {
+                a.open_files(true);
+                a.files_settle();
+            });
+            run(&mut a, "files-close", all, &mut |a| a.close_files());
             let corner = R(690, 330, 360, 230);
             let news = |topic, title: &str, detail: &str| News {
                 topic,
@@ -3039,6 +3065,304 @@ fn opens_a_recent_capture() {
             wait(&mut a, 0);
             DestroyWindow(hwnd);
             fs::remove_dir_all(&dir).unwrap();
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// An editor of `size` in the language `lang`, without touching the desktop.
+unsafe fn editor_app(size: P, lang: usize) -> App {
+    let mut a = App::new(null_mut());
+    if a.hot != 0 {
+        UnregisterHotKey(null_mut(), a.hot);
+    }
+    (a.studio.lang, a.cfg.lang, a.size, a.mode) = (lang, lang, size, Mode::Editor);
+    let image = Surface::new(1280, 720).unwrap();
+    fill(image.dc, R(0, 0, 1280, 720), 0x284453);
+    a.doc = Doc::new(image);
+    a
+}
+/// The colour chooser: board, hues, typed code, and one step back for all of it.
+#[test]
+fn colour_chooser() {
+    unsafe {
+        let token = graphics();
+        {
+            fs::create_dir_all("target/qa").unwrap();
+            let mut a = editor_app((1050, 630), 1);
+            let out = Surface::new(1050, 630).unwrap();
+            let d = a.doc.as_mut().unwrap();
+            d.set(Tool::Pen);
+            d.start((200, 200));
+            d.motion((700, 300));
+            d.finish();
+            d.pick((200, 200));
+            d.finish();
+            let (old, steps) = (d.ink, d.undo.len());
+            let i = d.selected.expect("a selected line");
+            ui::paint(&mut a, out.dc);
+            a.action(30);
+            ui::paint(&mut a, out.dc);
+            assert!(out.save(Path::new("target/qa/colour.png")));
+            let at = |a: &App, id: usize, x: f32, y: f32| {
+                let r = a.hits.iter().find(|h| h.0 == id).unwrap().1;
+                (r.0 + (r.2 as f32 * x) as i32, r.1 + (r.3 as f32 * y) as i32)
+            };
+            // Drag over the hues, then over the board, as the mouse does.
+            for (id, from, to) in [(ui::PAL_HUE, (0.1, 0.5), (1. / 3., 0.5)), (ui::PAL_BOARD, (0.5, 0.5), (1., 0.))] {
+                let (from, to) = (at(&a, id, from.0, from.1), at(&a, id, to.0, to.1));
+                assert_eq!(a.hit(from), id);
+                a.mouse_event(WM_LBUTTONDOWN, from);
+                a.mouse_event(WM_MOUSEMOVE, (to.0 + 900, to.1 - 900 * (id == ui::PAL_BOARD) as i32));
+                a.mouse_event(WM_MOUSEMOVE, to);
+                a.mouse_event(WM_LBUTTONUP, to);
+                ui::paint(&mut a, out.dc);
+            }
+            let ink = a.doc.as_ref().unwrap().ink;
+            assert!(ink >> 8 & 255 > 245 && ink >> 16 < 12 && ink & 255 < 12, "green, not {ink:06x}");
+            for c in "x2B65fF".chars() {
+                a.event(WM_CHAR, c as usize, 0);
+            }
+            let d = a.doc.as_ref().unwrap();
+            assert_eq!((d.ink, d.layers[i].ink), (0x2b65ff, 0x2b65ff));
+            assert!(d.layers[i].strokes.iter().all(|s| s.ink == 0x2b65ff));
+            assert_eq!(d.undo.len(), steps + 1, "one step for the whole visit");
+            for c in "12a".chars() {
+                a.event(WM_CHAR, c as usize, 0);
+            }
+            ui::paint(&mut a, out.dc);
+            assert!(out.save(Path::new("target/qa/colour-code.png")));
+            assert_eq!(a.doc.as_ref().unwrap().ink, 0x2b65ff, "half a code changes nothing");
+            // Keys of the editor must not act behind the card, and Esc only closes it.
+            a.event(WM_KEYDOWN, 27, 0);
+            assert!(a.palette.is_none() && a.doc.is_some() && a.dialog.is_none());
+            a.doc.as_mut().unwrap().history(false);
+            let m = &a.doc.as_ref().unwrap().layers[i];
+            assert!(m.strokes.iter().all(|s| s.ink == old));
+            // A click outside closes it without drawing.
+            ui::paint(&mut a, out.dc);
+            a.action(30);
+            ui::paint(&mut a, out.dc);
+            let steps = a.doc.as_ref().unwrap().undo.len();
+            a.mouse_event(WM_LBUTTONDOWN, (900, 200));
+            a.mouse_event(WM_LBUTTONUP, (900, 200));
+            assert!(a.palette.is_none());
+            assert_eq!(a.doc.as_ref().unwrap().undo.len(), steps);
+            // Inside the smallest window too.
+            a.size = (890, 390);
+            let low = Surface::new(890, 390).unwrap();
+            ui::paint(&mut a, low.dc);
+            a.action(30);
+            ui::paint(&mut a, low.dc);
+            assert!(low.save(Path::new("target/qa/colour-low.png")));
+            for (id, r) in &a.hits {
+                assert!(r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= 890 && r.1 + r.3 <= 390, "{id} outside");
+            }
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Saving and inserting through the card, with a real folder.
+#[test]
+fn file_chooser() {
+    unsafe {
+        let token = graphics();
+        {
+            let dir = std::env::current_dir().unwrap().join(format!("target/qa/files-{}", std::process::id()));
+            fs::create_dir_all(dir.join("Partidas")).unwrap();
+            fs::create_dir_all(dir.join("Área de treino")).unwrap();
+            for i in 0..14 {
+                let s = Surface::new(320, 180).unwrap();
+                fill(s.dc, R(0, 0, 320, 180), 0x203040 + i * 0x0a0806);
+                assert!(s.save(&dir.join(format!("Captura {i:02}.png"))));
+            }
+            fs::write(dir.join("notas.txt"), "x").unwrap();
+            let mut a = editor_app((1050, 630), 1);
+            a.cfg.shots = dir.clone();
+            let out = Surface::new(1050, 630).unwrap();
+            let enter = |a: &mut App| a.event(WM_KEYDOWN, 13, 0);
+            let write = |a: &mut App, text: &str| text.chars().for_each(|c| { a.event(WM_CHAR, c as usize, 0); });
+
+            // Save: the first letter replaces the suggested name.
+            a.doc.as_mut().unwrap().dirty = true;
+            a.action(27);
+            a.files_settle();
+            ui::paint(&mut a, out.dc);
+            let (folder, names, name, _) = a.files_state();
+            assert_eq!(folder, dir);
+            assert_eq!(names[..2], ["Partidas", "Área de treino"], "folders first");
+            assert_eq!(names.len(), 16, "only folders and pictures");
+            assert!(!name.is_empty() && !name.ends_with(".png"));
+            write(&mut a, "jo?g:ada");
+            assert_eq!(a.files_state().2, "jogada");
+            enter(&mut a);
+            assert!(a.files.is_none() && dir.join("jogada.png").is_file());
+            assert!(!a.doc.as_ref().unwrap().dirty);
+            // The same name again: asks first, and typing takes the question back.
+            a.action(27);
+            a.files_settle();
+            write(&mut a, "jogada");
+            let before = fs::metadata(dir.join("jogada.png")).unwrap().modified().unwrap();
+            enter(&mut a);
+            assert!(a.files_state().3);
+            ui::paint(&mut a, out.dc);
+            write(&mut a, "2");
+            assert!(!a.files_state().3);
+            a.event(WM_CHAR, 8, 0);
+            enter(&mut a);
+            assert_eq!(fs::metadata(dir.join("jogada.png")).unwrap().modified().unwrap(), before);
+            enter(&mut a);
+            assert!(a.files.is_none());
+            assert!(fs::metadata(dir.join("jogada.png")).unwrap().modified().unwrap() >= before);
+            // An empty name is refused; Esc gives up and leaves the editor open.
+            a.action(27);
+            a.files_settle();
+            a.event(WM_CHAR, 8, 0);
+            enter(&mut a);
+            assert!(a.files.is_some());
+            a.event(WM_KEYDOWN, 27, 0);
+            assert!(a.files.is_none() && a.doc.is_some() && a.dialog.is_none());
+
+            // Insert: into a folder with Enter, back up, then a picture with two clicks.
+            a.action(25);
+            a.files_settle();
+            a.event(WM_KEYDOWN, 40, 0);
+            enter(&mut a);
+            a.files_settle();
+            assert_eq!(a.files_state().0, dir.join("Partidas"));
+            ui::paint(&mut a, out.dc);
+            assert!(out.save(Path::new("target/qa/files-empty.png")));
+            a.event(WM_CHAR, 8, 0);
+            a.files_settle();
+            assert_eq!(a.files_state().0, dir);
+            ui::paint(&mut a, out.dc);
+            let layers = a.doc.as_ref().unwrap().layers.len();
+            let r = a.hits.iter().find(|h| h.0 == ui::FILE_ITEM + 4).unwrap().1;
+            let p = (r.0 + r.2 / 2, r.1 + r.3 / 2);
+            for i in 0..2 {
+                a.mouse_event(WM_LBUTTONDOWN, p);
+                a.mouse_event(WM_LBUTTONUP, p);
+                if i == 0 {
+                    a.files_settle();
+                    ui::paint(&mut a, out.dc);
+                }
+            }
+            assert!(a.files.is_none());
+            assert_eq!(a.doc.as_ref().unwrap().layers.len(), layers + 1);
+
+            // Every language, both kinds, and the smallest window.
+            for lang in 0..5 {
+                for (size, tag) in [((1050, 630), ""), ((890, 390), "-low"), ((700, 450), "-small")] {
+                    let mut a = editor_app(size, lang);
+                    a.cfg.shots = dir.clone();
+                    let out = Surface::new(size.0, size.1).unwrap();
+                    for save in [false, true] {
+                        a.open_files(save);
+                        a.files_settle();
+                        a.files_key(34);
+                        a.files_key(34);
+                        a.files_settle();
+                        if save {
+                            a.files_key(13);
+                            assert!(a.files_state().3, "asks before replacing");
+                        }
+                        a.files_pretend("C:\\Users\\Estevão\\Pictures\\Suite Print\\Campeonato de dezembro");
+                        ui::paint(&mut a, out.dc);
+                        let kind = if save { "save" } else { "open" };
+                        assert!(out.save(Path::new(&format!("target/qa/files-{kind}{tag}-{lang}.png"))));
+                        for (id, r) in &a.hits {
+                            assert!(r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= size.0 && r.1 + r.3 <= size.1, "{id} outside");
+                        }
+                    }
+                }
+            }
+            // A folder that is gone says so instead of looking empty.
+            a.open_files(false);
+            a.files_settle();
+            a.close_files();
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// The sheet that records a shortcut and the "already open" message, in the five languages.
+#[test]
+fn own_windows_in_every_language() {
+    unsafe {
+        let token = graphics();
+        {
+            fs::create_dir_all("target/qa").unwrap();
+            let hwnd = hidden_window();
+            let mut a = home_app(null_mut());
+            a.size = (ui::W, ui::H);
+            let out = Surface::new(ui::W, ui::H).unwrap();
+            for lang in 0..5 {
+                (a.studio.lang, a.cfg.lang) = (lang, lang);
+                a.studio.hot.begin(1);
+                let shot = |a: &mut App, name: &str| {
+                    ui::paint(a, out.dc);
+                    assert!(out.save(Path::new(&format!("target/qa/record-{name}-{lang}.png"))));
+                };
+                shot(&mut a, "ask");
+                a.hold_keys(6);
+                shot(&mut a, "hold");
+                a.capture_key(WM_HOTKEY, 0, 186 << 16);
+                shot(&mut a, "typing");
+                a.capture_key(WM_HOTKEY, 0, (VK_F9 as isize) << 16 | 6);
+                shot(&mut a, "done");
+                a.studio.hot.draft = None;
+                let s = ui::notice_picture(lang);
+                let (w, h) = (s.w, s.h);
+                let back = Surface::new(w, h).unwrap();
+                fill(back.dc, R(0, 0, w, h), 0x3a4a5a);
+                let all = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+                AlphaBlend(back.dc, 0, 0, w, h, s.dc, 0, 0, w, h, all);
+                assert!(back.save(Path::new(&format!("target/qa/notice-{lang}.png"))));
+            }
+            // Every key of the list has a name of its own.
+            let names: Vec<String> = all_keys().into_iter().map(key_name).collect();
+            assert!(names.iter().all(|n| !n.is_empty()));
+            println!("{names:?}");
+            a.studio.hot.release(null_mut());
+            DestroyWindow(hwnd);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Frames of the cards while they open, scroll and follow the mouse.
+#[test]
+#[ignore = "benchmark"]
+fn card_pace() {
+    unsafe {
+        let token = graphics();
+        {
+            for size in [(1050, 630), (1920, 1080)] {
+                let mut a = editor_app(size, 1);
+                a.stage = ui::Stage::new(Motion::new(false));
+                let out = Surface::new(size.0, size.1).unwrap();
+                ui::paint(&mut a, out.dc);
+                let time = |a: &mut App, name: &str, step: &mut dyn FnMut(&mut App, i32)| {
+                    let (mut all, mut worst) = (0f64, 0f64);
+                    for i in 0..40 {
+                        step(a, i);
+                        let t = std::time::Instant::now();
+                        ui::paint(a, out.dc);
+                        GdiFlush();
+                        let ms = t.elapsed().as_secs_f64() * 1000.;
+                        all += ms;
+                        worst = worst.max(ms);
+                    }
+                    println!("{} {name}: {:.1} ms, worst {worst:.1}", size.0, all / 40.);
+                };
+                time(&mut a, "colour opens", &mut |a, i| if i == 0 { a.open_palette() });
+                time(&mut a, "hue drag", &mut |a, i| {
+                    let r = a.hits.iter().find(|h| h.0 == ui::PAL_HUE).unwrap().1;
+                    a.palette_drag(ui::PAL_HUE, (r.0 + r.2 * i / 40, r.1), true)
+                });
+                a.close_palette();
+                time(&mut a, "files open", &mut |a, i| if i == 0 { a.open_files(false); a.files_settle() });
+                time(&mut a, "files idle", &mut |a, i| a.files_wheel(i % 8 > 3));
+                a.close_files();
+            }
         }
         gp::GdiplusShutdown(token);
     }

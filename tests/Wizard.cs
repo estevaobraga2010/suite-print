@@ -86,6 +86,16 @@ class WizardTest
         for(int lang=0;lang<5;lang++)
         {
             Setup.language=lang;
+            var t=Trouble.Open("Access to the path is denied.");
+            t.WindowStartupLocation=WindowStartupLocation.Manual; t.Left=-4000; t.Top=0; t.ShowActivated=false; t.ShowInTaskbar=false;
+            t.Show();
+            Wait(40);
+            Save(t,"trouble-"+lang);
+            t.Close();
+        }
+        for(int lang=0;lang<5;lang++)
+        {
+            Setup.language=lang;
             var w=Open(Page.Language);
             for(Page p=Page.Language;p<=Page.Failed;p++)
             {
@@ -113,11 +123,50 @@ class WizardTest
                     }
                     Save(w,"2-Error-"+lang);
                     w.Error=null;
+                    w.Go(Page.Options);
+                    Browse(w,lang);
                 }
             }
             w.Close();
         }
     }
+    /// The folder chooser, inside the options page, over folders made here.
+    static void Browse(SetupWindow w,int lang)
+    {
+        string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Browse-"+Guid.NewGuid().ToString("N"));
+        for(int i=0;i<12;i++) Directory.CreateDirectory(Path.Combine(root,"Pasta "+i.ToString("00")));
+        Action check=delegate { Wait(250); Fits(w,"browse-"+lang); };
+        Func<string,FolderRow> row=name=>Tree(w).OfType<FolderRow>().First(r=>System.Windows.Automation.AutomationProperties.GetName(r)==name);
+        Func<Push> up=()=>Tree(Field<Panel>(w,"shown")).OfType<Push>().First();
+        string first=w.Folder;
+        w.Folder=Path.Combine(root,"nova","Suite Print");
+        w.Go(Page.Options);
+        Tree(Field<Panel>(w,"shown")).OfType<Push>().First().RaiseEvent(Click());
+        check();
+        // The nearest folder that exists, with its folders.
+        if(Field<string>(w,"here")!=root || Tree(w).OfType<FolderRow>().Count()!=12) { bad++; Console.WriteLine("browse: wrong start "+Field<string>(w,"here")); }
+        Save(w,"2-Browse-"+lang);
+        row("Pasta 03").RaiseEvent(Click());
+        check();
+        Save(w,"2-Browse-empty-"+lang);
+        if(Field<string>(w,"here")!=Path.Combine(root,"Pasta 03")) { bad++; Console.WriteLine("browse: did not enter"); }
+        // Up to the disks, where nothing can be chosen.
+        for(int i=0;i<30 && Field<string>(w,"here")!=null;i++) { up().RaiseEvent(Click()); Wait(20); }
+        check();
+        Save(w,"2-Browse-disks-"+lang);
+        w.Forward();
+        if(!Field<bool>(w,"browsing") || Field<string>(w,"here")!=null || !Tree(w).OfType<FolderRow>().Any()) { bad++; Console.WriteLine("browse: disks"); }
+        Tree(w).OfType<FolderRow>().First().RaiseEvent(Click());
+        Wait(250);
+        w.Forward();
+        Wait(40);
+        if(Field<bool>(w,"browsing") || w.Folder.Length!=14 || !w.Folder.EndsWith(@":\Suite Print")) { bad++; Console.WriteLine("browse: chose "+w.Folder); }
+        w.Folder=first;
+        w.Go(Page.Options);
+        Wait(30);
+        Directory.Delete(root,true);
+    }
+    static RoutedEventArgs Click() { return new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent); }
     static void Moving(string dir)
     {
         Setup.language=1;

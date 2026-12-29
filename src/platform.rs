@@ -4,12 +4,78 @@ pub const WAKE: u32 = WM_APP + 2;
 pub fn keys() -> Vec<u32> {
     (65..=90).chain(112..=135).chain([44]).collect()
 }
+/// Any key that Windows accepts in a global shortcut, but for the ones that
+/// change the meaning of others, Esc and Enter, which the sheet needs.
+pub fn key_ok(k: u32) -> bool {
+    matches!(k, 8 | 9 | 12 | 19 | 32..=40 | 44..=46 | 48..=57 | 65..=90 | 93 | 96..=107 | 109..=135
+        | 145 | 173..=179 | 186..=194 | 219..=223 | 226)
+}
+/// Every key of the list in the shortcut sheet: the usual ones first.
+pub fn all_keys() -> Vec<u32> {
+    let usual: Vec<u32> = keys().into_iter().chain(48..=57).chain(96..=105).collect();
+    let rest: Vec<u32> = (1..255).filter(|k| key_ok(*k) && !usual.contains(k)).collect();
+    usual.into_iter().chain(rest).collect()
+}
+/// Alone, or only with Shift, it is a key people type or play with, and Windows
+/// hands it to nobody else while it is a shortcut.
+pub fn takes_typing(mods: u32, k: u32) -> bool {
+    mods & 3 == 0 && !matches!(k, 19 | 44 | 93 | 112..=135 | 145 | 173..=179)
+}
 pub fn key_name(k: u32) -> String {
+    let fixed = match k {
+        8 => "Backspace",
+        9 => "Tab",
+        12 => "Clear",
+        19 => "Pause",
+        33 => "PgUp",
+        34 => "PgDn",
+        35 => "End",
+        36 => "Home",
+        37 => "←",
+        38 => "↑",
+        39 => "→",
+        40 => "↓",
+        44 => "PrtSc",
+        45 => "Insert",
+        46 => "Delete",
+        93 => "Menu",
+        106 => "Num *",
+        107 => "Num +",
+        109 => "Num -",
+        110 => "Num .",
+        111 => "Num /",
+        145 => "Scroll Lock",
+        173 => "Mute",
+        174 => "Vol -",
+        175 => "Vol +",
+        176 => "Next",
+        177 => "Previous",
+        178 => "Stop",
+        179 => "Play",
+        _ => "",
+    };
     match k {
-        44 => "PrtSc".into(),
+        _ if !fixed.is_empty() => fixed.into(),
         96..=105 => format!("Num {}", k - 96),
         112..=135 => format!("F{}", k - 111),
-        _ => char::from_u32(k).unwrap_or('?').to_string(),
+        48..=57 | 65..=90 => char::from(k as u8).to_string(),
+        _ => unsafe { local_name(k) },
+    }
+}
+/// What the keyboard in use has on that key: "Ç", ";", "Espaço".
+unsafe fn local_name(k: u32) -> String {
+    // The top bit marks an accent that waits for a letter.
+    let typed = char::from_u32(MapVirtualKeyW(k, MAPVK_VK_TO_CHAR) & 0x7fff_ffff);
+    if let Some(c) = typed.filter(|c| !c.is_control() && !c.is_whitespace()) {
+        return c.to_uppercase().collect();
+    }
+    let mut buf = [0u16; 40];
+    GetKeyNameTextW((MapVirtualKeyW(k, MAPVK_VK_TO_VSC) << 16) as i32, buf.as_mut_ptr(), 40);
+    let name = from_buf(&buf).to_lowercase();
+    let mut letters = name.chars();
+    match letters.next() {
+        Some(c) => c.to_uppercase().chain(letters).collect(),
+        None => format!("#{k}"),
     }
 }
 pub fn combo(m: u32, k: u32) -> String {
@@ -74,7 +140,7 @@ impl Prefs {
                 let (m, k) = s.trim().split_once(',')?;
                 Some((m.parse().ok()?, k.parse().ok()?))
             })
-            .filter(|(m, k)| *m <= 7 && keys().contains(k))
+            .filter(|(m, k)| *m <= 7 && key_ok(*k))
             .unwrap_or((6, 83));
         let quick = dir.join("quick-save.txt").exists();
         let delay = fs::read_to_string(dir.join("delay.txt"))
@@ -130,42 +196,27 @@ impl Prefs {
 pub fn from_buf(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|&x| x == 0).unwrap_or(buf.len())])
 }
-pub unsafe fn file(hwnd: HWND, c: &Prefs, save: bool) -> Option<PathBuf> {
-    let mut buf = [0u16; 32768];
-    let mut of: OPENFILENAMEW = zeroed();
-    let filter = wide(&(c.s(if save { 42 } else { 34 }).replace('|', "\0") + "\0"));
-    let ext = wide("png");
-    let dir = wide(&c.shots.to_string_lossy());
-    of.lStructSize = size_of::<OPENFILENAMEW>() as _;
-    of.hwndOwner = hwnd;
-    of.lpstrFilter = filter.as_ptr();
-    of.nFilterIndex = 1;
-    of.lpstrFile = buf.as_mut_ptr();
-    of.nMaxFile = buf.len() as _;
-    of.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER;
-    let ok = if save {
-        let _ = fs::create_dir_all(&c.shots);
-        let suggested = wide(&c.name());
-        buf[..suggested.len()].copy_from_slice(&suggested);
-        of.lpstrInitialDir = dir.as_ptr();
-        of.lpstrDefExt = ext.as_ptr();
-        of.Flags |= OFN_OVERWRITEPROMPT;
-        GetSaveFileNameW(&mut of)
-    } else {
-        of.Flags |= OFN_FILEMUSTEXIST;
-        GetOpenFileNameW(&mut of)
-    };
-    (ok != 0).then(|| PathBuf::from(from_buf(&buf)))
+/// Text of the clipboard, or nothing.
+pub unsafe fn pasted(hwnd: HWND) -> String {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    const UNICODE_TEXT: u32 = 13;
+    let mut text = String::new();
+    if OpenClipboard(hwnd) != 0 {
+        let data = GetClipboardData(UNICODE_TEXT);
+        let from = if data.is_null() { null() } else { GlobalLock(data).cast::<u16>().cast_const() };
+        if !from.is_null() {
+            let most = GlobalSize(data) / 2;
+            text = from_buf(std::slice::from_raw_parts(from, most.min(2000)));
+            GlobalUnlock(data);
+        }
+        CloseClipboard();
+    }
+    text
 }
-pub unsafe fn color(hwnd: HWND, ink: u32) -> Option<u32> {
-    let mut custom = [0u32; 16];
-    let mut cc: CHOOSECOLORW = zeroed();
-    cc.lStructSize = size_of::<CHOOSECOLORW>() as _;
-    cc.hwndOwner = hwnd;
-    cc.lpCustColors = custom.as_mut_ptr();
-    cc.rgbResult = bgr(ink);
-    cc.Flags = CC_RGBINIT | CC_FULLOPEN;
-    (ChooseColorW(&mut cc) != 0).then(|| bgr(cc.rgbResult))
+pub unsafe fn known_folder(id: u32) -> Option<PathBuf> {
+    let mut buf = [0u16; 260];
+    let ok = SHGetFolderPathW(null_mut(), id as _, null_mut(), 0, buf.as_mut_ptr()) == 0;
+    ok.then(|| PathBuf::from(from_buf(&buf)))
 }
 pub unsafe fn tray(hwnd: HWND, op: u32) {
     set_tray(hwnd, op, "Suite Print", false, false)

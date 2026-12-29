@@ -242,6 +242,44 @@ class Push : Button
         Move.Tint(ink,text,220);
     }
     internal void Say(string text) { AutomationProperties.SetName(this,text); Move.Words(Words,text); }
+    /// A drawing in the place of the words.
+    internal void Draw(string shape)
+    {
+        face.Children.Clear();
+        face.Children.Add(new Path { Data=Geometry.Parse(shape), Stroke=ink, StrokeThickness=2, StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round,
+            StrokeLineJoin=PenLineJoin.Round, HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center });
+    }
+}
+
+// A folder or a disk in the list of the options page.
+class FolderRow : Button
+{
+    internal FolderRow(string name,bool disk)
+    {
+        Template=Look.Bare("Button");
+        FocusVisualStyle=Look.Focus;
+        Cursor=Cursors.Hand;
+        AutomationProperties.SetName(this,name);
+        SolidColorBrush fill=Look.B(Color.FromArgb(0,0x2a,0x2a,0x30)), ink=Look.B(Look.Soft);
+        var words=Look.Text(15,Look.Soft,false);
+        words.Foreground=ink;
+        words.Text=name;
+        words.TextWrapping=TextWrapping.NoWrap;
+        words.TextTrimming=TextTrimming.CharacterEllipsis;
+        words.VerticalAlignment=VerticalAlignment.Center;
+        var icon=new Path { Data=Geometry.Parse(disk?"M1,3 L17,3 L17,13 L1,13 Z M4,9.5 L9,9.5 M13,9.5 L13.2,9.5":"M1,13.5 L1,2 L6.5,2 L8.5,4.5 L17,4.5 L17,13.5 Z"), Stroke=Look.B(C2), StrokeThickness=1.8,
+            StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round, StrokeLineJoin=PenLineJoin.Round, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(12,0,12,0) };
+        var dock=new DockPanel();
+        DockPanel.SetDock(icon,Dock.Left);
+        dock.Children.Add(icon);
+        dock.Children.Add(words);
+        var face=new Border { Background=fill, CornerRadius=new CornerRadius(7), Height=38, Child=dock };
+        Content=face;
+        new Sink(this,face,.985);
+        MouseEnter+=delegate { Move.Tint(fill,Look.Control,100); Move.Tint(ink,Look.White,100); };
+        MouseLeave+=delegate { Move.Tint(fill,Color.FromArgb(0,0x2a,0x2a,0x30)); Move.Tint(ink,Look.Soft); };
+    }
+    static readonly Color C2=Look.C(0x4a7dff);
 }
 
 // Minimize and close, drawn.

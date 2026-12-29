@@ -8,15 +8,26 @@ mod home;
 mod vidro;
 #[path = "picker.rs"]
 mod picker;
+#[path = "palette.rs"]
+mod palette;
+#[path = "files.rs"]
+mod files;
 #[path = "toolbar.rs"]
 mod toolbar;
 #[path = "toast.rs"]
 mod toast;
 #[path = "tray.rs"]
 mod tray;
+#[path = "notice.rs"]
+mod notice;
 pub use picker::Picker;
+pub use files::*;
+pub use palette::*;
 pub use toast::*;
 pub use tray::*;
+pub use notice::notice;
+#[cfg(test)]
+pub use notice::notice_picture;
 pub use home::{word, zoom, DELAY, DELAYS, TAB, TABS};
 use home::Frame;
 use vidro::Glass;
@@ -211,6 +222,8 @@ enum Icon {
     Trash,
     Split,
     Wave,
+    Up,
+    Disk,
 }
 
 // Floating layers: they fade and scale in, and leave a fading picture behind.
@@ -535,6 +548,15 @@ impl Ui {
                     .collect();
                 draw(&[Line(&wave)])
             }
+            Icon::Up => draw(&[
+                Line(&[(12., 20.), (12., 5.)]),
+                Line(&[(5.5, 11.), (12., 4.5), (18.5, 11.)]),
+            ]),
+            Icon::Disk => draw(&[
+                Line(&[(3., 6.), (21., 6.), (21., 18.), (3., 18.), (3., 6.)]),
+                Dot(17., 14., 1.4),
+                Line(&[(6.5, 14.), (12., 14.)]),
+            ]),
             Icon::Mic => self.mic(r, size, ink, 0., 0),
             Icon::Muted => self.mic(r, size, ink, 1., BG),
             Icon::Search => draw(&[Ring(10.5, 10.5, 6.5), Line(&[(15.5, 15.5), (20.5, 20.5)])]),
@@ -894,7 +916,7 @@ impl Ui {
         DrawIconEx(dc, self.u(rx), self.u(head), icon, self.u(44), self.u(44), 0, null_mut(), DI_NORMAL);
         self.text(rx + 56, head, rw - 56, 44, "Suite Print", 24, true, FG);
         if !c {
-            self.text_right(rx + rw - 60, head + 2, 60, 44, "2.3.0", SMALL, MUTED);
+            self.text_right(rx + rw - 60, head + 2, 60, 44, "2.4.0", SMALL, MUTED);
         }
         // Capture is what the app is for: a block of its own, always lit, with
         // the shortcut that does the same under its name.
@@ -1099,7 +1121,7 @@ impl Ui {
         self.mouse = if a.popup.is_none() && a.dialog.is_none() { a.mouse } else { (-1, -1) };
         let v_in = self.layer(SHEET, true);
         self.shade((190. * v_in) as u8);
-        let (w, h) = (500, 360);
+        let (w, h) = (520, 450);
         let lw = (self.w as f64 / self.scale).round() as i32;
         let lh = (self.h as f64 / self.scale).round() as i32;
         let (x, y) = ((lw - w) / 2, (lh - h) / 2);
@@ -1110,33 +1132,55 @@ impl Ui {
         let name = if d.index == CAPTURE { word(0, v.lang) } else { names(d.index, v.lang) };
         let title = format!("{}: {name}", s(6));
         self.text(x + 24, y + 20, w - 48, 32, &title, 20, true, FG);
-        self.text(x + 24, y + 54, w - 48, 24, names(3, v.lang), BODY, false, SOFT);
+        self.text(x + 24, y + 54, w - 48, 24, names(11, v.lang), BODY, false, SOFT);
 
-        // The combination as key caps, the way it is pressed.
+        // Listens as soon as it opens: what is pressed shows up here as key caps.
         let b = d.binding;
-        let text = b.text();
-        let caps: Vec<&str> = text.split(" + ").collect();
-        let widths: Vec<i32> = caps
-            .iter()
-            .map(|k| (self.width(k, 20, true) + 32).max(54))
-            .collect();
-        let mut cx = x + (w - widths.iter().sum::<i32>() - 10 * (caps.len() as i32 - 1)) / 2;
-        // Keys go down when the combination changes and come back up.
-        let motion = &self.stage.motion;
-        let down = motion.pulse((Part::Cap, 0)).filter(|_| !motion.reduced);
-        let sink = down.map_or(0, |t| self.u(4) - (Curve::Out.at(t) * self.u(4) as f32).round() as i32);
-        for (cap, cw) in caps.iter().zip(&widths) {
-            let r = self.r(cx, y + 98, *cw, 54);
-            self.panel(R(r.0, r.1 + self.u(4), r.2, r.3), RADIUS, INK);
-            let r = R(r.0, r.1 + sink, r.2, r.3);
-            self.pane(r, RADIUS, 0xff00_0000 | CONTROL_HOVER);
-            label(self.dc, r, cap, self.u(20), true, FG, true);
-            cx += cw + 10;
+        let (wx, wy, ww, wh) = (x + 24, y + 92, w - 48, 138);
+        let edge = if d.waiting { 0xff00_0000 | ACCENT } else { 0xff26_262b };
+        let edge = self.stage.motion.color((Part::Face, KEY_RECORD), edge, 160.);
+        round_argb(self.dc, self.r(wx, wy, ww, wh), self.u(TILE_RADIUS), 0xff08_080a, edge);
+        let text = if !d.waiting {
+            b.text()
+        } else {
+            let held = [(MOD_CONTROL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_SHIFT, "Shift")];
+            held.iter().filter(|k| d.held & k.0 != 0).map(|k| k.1).collect::<Vec<_>>().join(" + ")
+        };
+        if text.is_empty() {
+            let r = self.r(wx, wy + 38, ww, 32);
+            label(self.dc, r, names(3, v.lang), self.u(18), true, FG, true);
+            let now = format!("{}{}", names(10, v.lang), b.text());
+            label(self.dc, self.r(wx, wy + 72, ww, 24), &now, self.u(SMALL), false, MUTED, true);
+        } else {
+            let caps: Vec<&str> = text.split(" + ").collect();
+            let widths: Vec<i32> = caps.iter().map(|k| (self.width(k, 20, true) + 32).max(54)).collect();
+            let mut cx = wx + (ww - widths.iter().sum::<i32>() - 10 * (caps.len() as i32 - 1)) / 2;
+            // Keys go down when the combination changes and come back up.
+            let motion = &self.stage.motion;
+            let down = motion.pulse((Part::Cap, 0)).filter(|_| !motion.reduced);
+            let sink = down.map_or(0, |t| self.u(4) - (Curve::Out.at(t) * self.u(4) as f32).round() as i32);
+            let cy = wy + if d.waiting { 40 } else { 20 };
+            for (cap, cw) in caps.iter().zip(&widths) {
+                let r = self.r(cx, cy, *cw, 54);
+                self.panel(R(r.0, r.1 + self.u(4), r.2, r.3), RADIUS, INK);
+                let r = R(r.0, r.1 + sink, r.2, r.3);
+                self.pane(r, RADIUS, 0xff00_0000 | CONTROL_HOVER);
+                label(self.dc, r, cap, self.u(20), true, FG, true);
+                cx += cw + 10;
+            }
+        }
+        if !d.waiting {
+            let again = names(9, v.lang);
+            let bw = self.width(again, BODY, false) + 32;
+            self.btn(KEY_RECORD, wx + (ww - bw) / 2, wy + 92, bw, 34, again, Look::Quiet);
         }
         // Up to two lines: a refused shortcut also says which one stays.
-        let error = self.r(x + 24, y + 162, w - 48, 40);
-        wrap_label(self.dc, error, &d.error, self.u(SMALL), false, WARN);
+        let about = self.r(x + 24, y + 238, w - 48, 40);
+        let typing = !d.waiting && takes_typing(b.mods, b.key);
+        let say = if d.error.is_empty() && typing { names(8, v.lang) } else { &d.error };
+        wrap_label(self.dc, about, say, self.u(SMALL), false, WARN);
 
+        self.text(x + 24, y + 290, w - 48, 22, names(12, v.lang), SMALL, false, MUTED);
         let mut bx = x + 24;
         for (id, name, flag) in [
             (KEY_CTRL, "Ctrl", MOD_CONTROL),
@@ -1144,17 +1188,17 @@ impl Ui {
             (KEY_SHIFT, "Shift", MOD_SHIFT),
         ] {
             let on = b.mods & flag != 0;
-            self.btn(id, bx, y + 214, 76, 40, name, if on { Look::On } else { Look::Normal });
+            self.btn(id, bx, y + 318, 76, 40, name, if on { Look::On } else { Look::Normal });
             bx += 84;
         }
         let right = x + w - 24;
-        self.select(KEY_MENU, right, y + 216, right - bx, &key_name(b.key), FG);
+        self.select(KEY_MENU, right, y + 318 + (40 - self.ctl) / 2, right - bx, &key_name(b.key), FG);
 
-        self.hline(x + 24, y + 276, w - 48);
+        self.hline(x + 24, y + 376, w - 48);
         let default_w = self.width(names(4, v.lang), BODY, false) + 28;
-        self.btn(KEY_DEFAULT, x + 14, y + 298, default_w, 40, names(4, v.lang), Look::Quiet);
-        self.btn(KEY_CANCEL, right - 140 - 10 - 116, y + 298, 116, 40, s(39), Look::Normal);
-        self.btn(KEY_SAVE, right - 140, y + 298, 140, 40, s(3), Look::Primary);
+        self.btn(KEY_DEFAULT, x + 14, y + 393, default_w, 40, names(4, v.lang), Look::Quiet);
+        self.btn(KEY_CANCEL, right - 140 - 10 - 116, y + 393, 116, 40, s(39), Look::Normal);
+        self.btn(KEY_SAVE, right - 140, y + 393, 140, 40, s(3), Look::Primary);
         self.raise(SHEET, sheet, under, self.u(PANEL_RADIUS - 1), (0.5, 0.5), v_in);
     }
     unsafe fn selection(&mut self, a: &App) {
@@ -1350,7 +1394,7 @@ impl Ui {
             self.btn(39, x + 220, y + 208, 118, 40, s(39), Look::Normal);
             self.btn(40, x + 348, y + 208, 122, 40, s(38), Look::Primary);
         } else {
-            let free = a.popup.is_none() && a.picker.is_none() && a.dialog.is_none() && d.drag.is_none();
+            let free = a.popup.is_none() && !a.carded() && a.dialog.is_none() && d.drag.is_none();
             let sizing = d.sizing.is_some() || self.stage.motion.pulse((Part::Size, 0)).is_some();
             self.tooltip(if free && !sizing { &tips } else { &[] });
             if let Some(at) = ball {
@@ -1932,7 +1976,8 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
     // A layer that closed since the last frame leaves its picture, still in
     // the back buffer, to fade out.
     let sheet = a.mode == Mode::Settings && a.studio.hot.draft.is_some();
-    let open = [a.popup.is_some() || a.picker.is_some(), a.dialog.is_some(), sheet];
+    let menu = a.popup.is_some() || a.picker.is_some() || a.palette.is_some();
+    let open = [menu, a.dialog.is_some() || a.files.is_some(), sheet];
     for (k, l) in stage.layers.iter_mut().enumerate() {
         if open[k] {
             continue;
@@ -1960,7 +2005,7 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
         stage,
         lifted: vec![],
         held,
-        menu: a.popup.as_ref().map_or(if a.picker.is_some() { 35 } else { 0 }, |p| p.target),
+        menu: a.popup.as_ref().map_or(if a.picker.is_some() { 35 } else if a.palette.is_some() { 30 } else { 0 }, |p| p.target),
         face: 0,
         vidro: a.mode == Mode::Settings,
         ctl: CTL,
@@ -1983,11 +2028,15 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
         match (&a.popup, &a.picker, &a.doc) {
             (Some(p), ..) => ui.popup(p),
             (_, Some(p), Some(d)) => ui.picker(p, &d.font, a.cfg.lang),
-            _ => ui.ghost(MENU),
+            _ => match (&a.palette, &a.doc) {
+                (Some(p), Some(d)) => ui.palette(p, d.ink),
+                _ => ui.ghost(MENU),
+            },
         }
-        match &a.dialog {
-            Some(dlg) => ui.dialog(dlg),
-            None => ui.ghost(DIALOG),
+        match (&a.dialog, &a.files) {
+            (Some(dlg), _) => ui.dialog(dlg),
+            (_, Some(f)) => ui.files(f, a),
+            _ => ui.ghost(DIALOG),
         }
         let gone = ui.toasts(&a.toasts, a.mode == Mode::Editor);
         a.toasts.retain(|t| !gone.contains(&t.id));

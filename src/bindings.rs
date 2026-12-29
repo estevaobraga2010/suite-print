@@ -14,6 +14,8 @@ pub const KEY_MENU: usize = 153;
 pub const KEY_DEFAULT: usize = 154;
 pub const KEY_CANCEL: usize = 155;
 pub const KEY_SAVE: usize = 156;
+/// Listens for the shortcut again.
+pub const KEY_RECORD: usize = 157;
 const FILES: [&str; 3] = [
     "atalho-gravacao.txt",
     "atalho-replay.txt",
@@ -26,19 +28,19 @@ pub fn names(index: usize, lang: usize) -> &'static str {
         ["Replay", "Replay", "Повтор", "回放", "リプレイ"],
         ["Clip", "Clipe", "Клип", "片段", "クリップ"],
         [
-            "Press a shortcut or use the controls below.",
-            "Pressione a combinação ou escolha as teclas abaixo.",
-            "Нажмите сочетание или выберите клавиши ниже.",
-            "请按快捷键或在下方选择。",
-            "キーを押すか、下のボタンで選択してください。",
+            "Press the shortcut you want",
+            "Pressione o comando que você quer",
+            "Нажмите нужное сочетание",
+            "请按下想要的快捷键",
+            "使いたいキーを押してください",
         ],
         ["Default", "Padrão", "По умолчанию", "默认", "既定値"],
         [
-            "Use Ctrl, Alt or Shift with letters and numbers.",
-            "Combine letras e números com Ctrl, Alt ou Shift.",
-            "Добавьте Ctrl, Alt или Shift к букве или цифре.",
-            "字母和数字需要 Ctrl、Alt 或 Shift。",
-            "英数字には Ctrl、Alt、Shift のいずれかが必要です。",
+            "This key cannot be used.",
+            "Esta tecla não pode ser usada.",
+            "Эту клавишу нельзя использовать.",
+            "此按键无法使用。",
+            "このキーは使用できません。",
         ],
         [
             "Shortcut in use",
@@ -55,12 +57,22 @@ pub fn names(index: usize, lang: usize) -> &'static str {
             "ショートカットを保存できません。",
         ],
         [
-            "Use A–Z, 0–9, Num 0–9, F1–F24 or PrtSc.",
-            "Use A–Z, 0–9, Num 0–9, F1–F24 ou PrtSc.",
-            "Выберите A–Z, 0–9, Num 0–9, F1–F24 или PrtSc.",
-            "使用 A–Z、0–9、Num 0–9、F1–F24 或 PrtSc。",
-            "A–Z、0–9、Num 0–9、F1–F24、PrtSc を選択してください。",
+            "On its own, this key stops working in other programs while Suite Print is open.",
+            "Sozinha, esta tecla para de funcionar nos outros programas enquanto o Suite Print estiver aberto.",
+            "Без Ctrl или Alt эта клавиша перестанет работать в других программах, пока открыт Suite Print.",
+            "单独使用时，只要 Suite Print 开着，此按键在其他程序中将失效。",
+            "単独で使うと、Suite Print の起動中は他のアプリでこのキーが効かなくなります。",
         ],
+        ["Record again", "Gravar de novo", "Записать заново", "重新录制", "もう一度記録"],
+        ["Now: ", "Atual: ", "Сейчас: ", "当前：", "現在："],
+        [
+            "Any key works, alone or with Ctrl, Alt and Shift.",
+            "Vale qualquer tecla, sozinha ou com Ctrl, Alt e Shift.",
+            "Подойдёт любая клавиша, одна или с Ctrl, Alt и Shift.",
+            "任意按键均可，可单独使用或配合 Ctrl、Alt、Shift。",
+            "どのキーでも使えます。Ctrl、Alt、Shift との組み合わせも可能です。",
+        ],
+        ["Or choose here", "Ou escolha por aqui", "Или выберите здесь", "或在此选择", "またはここで選択"],
     ];
     STRINGS[index][lang]
 }
@@ -90,9 +102,7 @@ impl Binding {
             .unwrap_or_else(|| Self::default_for(index))
     }
     fn valid(self) -> bool {
-        self.mods <= 7
-            && (matches!(self.key, 44 | 112..=135)
-                || self.mods != 0 && matches!(self.key,48..=57|65..=90|96..=105))
+        self.mods <= 7 && key_ok(self.key)
     }
     pub fn text(self) -> String {
         combo(self.mods, self.key)
@@ -114,6 +124,15 @@ pub struct Draft {
     pub index: usize,
     pub binding: Binding,
     pub error: String,
+    /// Nothing was pressed yet: the sheet asks for it.
+    pub waiting: bool,
+    /// Ctrl, Alt and Shift held down right now.
+    pub held: u32,
+}
+impl Draft {
+    fn new(index: usize, binding: Binding) -> Self {
+        Self { index, binding, error: String::new(), waiting: true, held: 0 }
+    }
 }
 pub struct VideoKeys {
     pub values: [Binding; 3],
@@ -158,11 +177,7 @@ impl VideoKeys {
         self.ids[i]
     }
     pub fn begin(&mut self, index: usize) {
-        self.draft = Some(Draft {
-            index,
-            binding: self.values[index],
-            error: String::new(),
-        });
+        self.draft = Some(Draft::new(index, self.values[index]));
     }
     // Keep the old hotkey alive until Windows accepts the new one and the
     // settings file is committed. Stale messages won't fire the new action.
@@ -215,13 +230,17 @@ impl VideoKeys {
         Ok(())
     }
 }
+unsafe fn mods_down() -> u32 {
+    let down = |key: u16| (GetKeyState(key as i32) < 0) as u32;
+    down(VK_MENU) | down(VK_CONTROL) << 1 | down(VK_SHIFT) << 2
+}
 /// Factory shortcut of the capture, as `Prefs::load` has it.
 const CAPTURE_KEY: Binding = Binding { mods: 6, key: 83 };
 impl App {
     pub fn begin_key(&mut self, index: usize) {
         if index == CAPTURE {
             let binding = Binding { mods: self.cfg.mods, key: self.cfg.key };
-            self.studio.hot.draft = Some(Draft { index, binding, error: String::new() });
+            self.studio.hot.draft = Some(Draft::new(index, binding));
         } else {
             self.studio.hot.begin(index);
         }
@@ -252,20 +271,18 @@ impl App {
             return;
         };
         d.error.clear();
+        // Choosing by hand answers the question too.
+        d.waiting = match id {
+            KEY_RECORD => true,
+            KEY_CTRL | KEY_ALT | KEY_SHIFT | KEY_DEFAULT => false,
+            _ => d.waiting,
+        };
         match id {
             KEY_CTRL => d.binding.mods ^= MOD_CONTROL,
             KEY_ALT => d.binding.mods ^= MOD_ALT,
             KEY_SHIFT => d.binding.mods ^= MOD_SHIFT,
             KEY_MENU => {
-                // Capture takes letters, function keys and PrtSc only.
-                let digits = if d.index == CAPTURE { 0..0 } else { 48..58 };
-                let pad = if d.index == CAPTURE { 0..0 } else { 96..106 };
-                let items: Vec<_> = keys()
-                    .into_iter()
-                    .chain(digits)
-                    .chain(pad)
-                    .map(|k| (k as usize, key_name(k)))
-                    .collect();
+                let items: Vec<_> = all_keys().into_iter().map(|k| (k as usize, key_name(k))).collect();
                 let active = d.binding.key as usize;
                 self.open_popup(KEY_MENU, items, active);
                 return;
@@ -298,10 +315,25 @@ impl App {
             }
             _ => {}
         }
-        if !matches!(id, KEY_CANCEL | KEY_SAVE) {
+        if !matches!(id, KEY_CANCEL | KEY_SAVE | KEY_RECORD) {
             self.stage.motion.kick((Part::Cap, 0), 260.);
         }
         self.redraw();
+    }
+    /// Ctrl, Alt and Shift show up as they go down, before the last key.
+    pub unsafe fn hold_keys(&mut self, mods: u32) {
+        let Some(d) = self.studio.hot.draft.as_mut().filter(|d| d.held != mods) else { return };
+        d.held = mods;
+        if d.waiting {
+            self.redraw();
+        }
+    }
+    /// A key went up. Windows tells about PrtSc only then.
+    pub unsafe fn key_up(&mut self, w: usize) {
+        if w == VK_SNAPSHOT as usize {
+            self.capture_key(WM_KEYDOWN, w, 0);
+        }
+        self.hold_keys(mods_down());
     }
     pub unsafe fn capture_key(&mut self, msg: u32, w: usize, l: isize) {
         if msg != WM_HOTKEY && w == VK_ESCAPE as usize {
@@ -322,28 +354,21 @@ impl App {
             }
         } else {
             if matches!(w,16..=18|91|92|160..=165) {
+                self.hold_keys(mods_down());
                 return;
             }
-            let down = |key: u16| GetKeyState(key as i32) < 0;
-            let mods = down(VK_MENU) as u32
-                | (down(VK_CONTROL) as u32) << 1
-                | (down(VK_SHIFT) as u32) << 2;
             Binding {
-                mods,
+                mods: mods_down(),
                 key: w as u32,
             }
         };
-        let capture = d.index == CAPTURE;
-        if keys().contains(&b.key) || !capture && matches!(b.key, 48..=57 | 96..=105) {
+        if key_ok(b.key) {
             d.binding = b;
+            d.waiting = false;
             d.error.clear();
             self.stage.motion.kick((Part::Cap, 0), 260.);
         } else {
-            d.error = if capture {
-                ui::word(19, self.cfg.lang).into()
-            } else {
-                names(8, self.cfg.lang).into()
-            };
+            d.error = names(5, self.cfg.lang).into();
         }
         self.redraw();
     }

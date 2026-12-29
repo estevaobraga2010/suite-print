@@ -1,13 +1,11 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
 using System.Windows.Threading;
@@ -34,6 +32,13 @@ class SetupWindow : Window
     System.Windows.Shapes.Rectangle bar;
     Toggle accept;
     bool ready;
+    // Choosing the folder happens inside the options page. "here" is null at the disks.
+    bool browsing;
+    string here;
+    StackPanel folders;
+    TextBlock place;
+    ScrollViewer reel;
+    int asked;
     internal bool Working { get { return page==Page.Work || page==Page.Removing; } }
     // The name never breaks in two lines.
     static string T(int i) { return Setup.T(i).Replace(Setup.Product,"Suite\u00a0Print"); }
@@ -103,9 +108,9 @@ class SetupWindow : Window
         main.Children.Add(new Glass(Face.Sheet,Look.Panel,12,stage) { Margin=new Thickness(0,48,0,0) });
 
         next.Click+=delegate { Forward(); };
-        back.Click+=delegate { if(page==Page.Ask) Close(); else Go(page-1); };
+        back.Click+=delegate { if(page==Page.Ask) Close(); else if(browsing) Leave(); else Go(page-1); };
         watch.Tick+=delegate { Notice(); };
-        PreviewKeyDown+=delegate(object s,KeyEventArgs e) { if(e.Key==Key.Escape) { e.Handled=true; Close(); } };
+        PreviewKeyDown+=delegate(object s,KeyEventArgs e) { if(e.Key==Key.Escape) { e.Handled=true; if(browsing) Leave(); else Close(); } };
         MouseMove+=delegate(object s,MouseEventArgs e) { mark.LookAt(e.GetPosition(mark)); };
         MouseLeave+=delegate { mark.LookAhead(); };
         // Never leave half an installation behind.
@@ -137,7 +142,7 @@ class SetupWindow : Window
     {
         relabel=null; notice=null; percent=null; accept=null;
         var box=new DockPanel { Margin=new Thickness(28,24,28,24), LastChildFill=false };
-        int title=p==Page.Language?1:p==Page.Terms?6:p==Page.Options?(updating?28:8):p==Page.Work?(updating?32:31):p==Page.Done?(updating?35:13)
+        int title=p==Page.Language?1:p==Page.Terms?6:p==Page.Options?(browsing?36:updating?28:8):p==Page.Work?(updating?32:31):p==Page.Done?(updating?35:13)
             :p==Page.Ask?18:p==Page.Removing?33:p==Page.Removed?34:26;
         Dock_(Say(box,title,25,Look.White,true,8),Dock.Top);
         if(p==Page.Language)
@@ -188,7 +193,8 @@ class SetupWindow : Window
             box.Children.Add(new Glass(Face.Well,Look.Well,10,scroll) { Margin=new Thickness(0,8,0,0) });
             box.LastChildFill=true;
         }
-        if(p==Page.Options)
+        if(p==Page.Options && browsing) Browser(box);
+        else if(p==Page.Options)
         {
             Dock_(Say(box,updating?29:9,15,Look.Soft,false,14),Dock.Top);
             var row=Dock_(new DockPanel { Margin=new Thickness(0,0,0,12) },Dock.Top);
@@ -198,11 +204,9 @@ class SetupWindow : Window
                 browse.Say(T(10));
                 row.Children.Add(browse);
                 browse.Click+=delegate {
-                    string pick=FolderPicker.Ask(this,T(8));
-                    if(pick==null) return;
-                    Folder=string.Equals(Path.GetFileName(pick),Setup.Product,StringComparison.OrdinalIgnoreCase)?pick:Path.Combine(pick,Setup.Product);
-                    ((TextBox)row.Tag).Text=Folder;
-                    ((TextBox)row.Tag).ScrollToHorizontalOffset(double.MaxValue);
+                    browsing=true;
+                    here=Nearest(Folder);
+                    Show(Page.Options,1);
                 };
             }
             var field=(TextBox)Look.Xaml(Field);
@@ -265,7 +269,7 @@ class SetupWindow : Window
         }
         if(p==Page.Ask) Dock_(Say(box,19,16,Look.Soft,false,0),Dock.Top);
         if(p==Page.Removed) Dock_(Say(box,20,16,Look.Soft,false,0),Dock.Top);
-        if(p==Page.Options || p==Page.Ask || p==Page.Failed || p==Page.Done)
+        if(p==Page.Options && !browsing || p==Page.Ask || p==Page.Failed || p==Page.Done)
         {
             notice=Look.Text(14,Look.Amber,false);
             notice.Margin=new Thickness(0,16,0,0);
@@ -273,6 +277,98 @@ class SetupWindow : Window
             box.Children.Add(Dock_(notice,Dock.Top));
         }
         return box;
+    }
+
+    // ---- Choosing the folder
+
+    /// The folder itself, or the closest one above it that exists.
+    static string Nearest(string path)
+    {
+        try { for(path=Path.GetFullPath(path.Trim());path!=null;path=Path.GetDirectoryName(path)) if(Directory.Exists(path)) return path; }
+        catch(Exception) {}
+        return null;
+    }
+    /// Of a long path, the end says more.
+    static string Tail(string path)
+    {
+        const int Most=46;
+        if(path.Length<=Most) return path;
+        int cut=path.IndexOf('\\',path.Length-Most);
+        return "…"+path.Substring(cut<0?path.Length-Most:cut);
+    }
+    void Leave() { browsing=false; asked++; Show(Page.Options,-1); next.Focus(); }
+    void Browser(DockPanel box)
+    {
+        var row=Dock_(new DockPanel { Margin=new Thickness(0,4,0,10) },Dock.Top);
+        var up=Dock_(new Push(Look.Control) { Margin=new Thickness(0,0,10,0), Width=46 },Dock.Left);
+        AutomationProperties.SetName(up,T(41));
+        up.Draw("M8,15 L8,2 M2.5,7.5 L8,2 L13.5,7.5");
+        up.Click+=delegate {
+            if(here==null) { Refuse(up.Slip); return; }
+            Visit(Path.GetDirectoryName(here));
+        };
+        place=Look.Text(14,Look.Soft,false);
+        place.TextWrapping=TextWrapping.NoWrap;
+        place.TextTrimming=TextTrimming.CharacterEllipsis;
+        place.VerticalAlignment=VerticalAlignment.Center;
+        place.Margin=new Thickness(14,0,14,0);
+        row.Children.Add(up);
+        row.Children.Add(new Glass(Face.Well,Look.Well,10,place) { Height=46 });
+        box.Children.Add(row);
+        folders=new StackPanel { Margin=new Thickness(6,6,6,6) };
+        reel=(ScrollViewer)Look.Xaml(Scroll);
+        reel.Focusable=false;
+        reel.Content=folders;
+        box.Children.Add(new Glass(Face.Well,Look.Well,10,reel));
+        box.LastChildFill=true;
+        Visit(here);
+    }
+    /// Disks and folders are read outside the window's thread: some disks take seconds to wake.
+    void Visit(string path)
+    {
+        here=path;
+        place.Text=path==null?T(40):Tail(path);
+        place.ToolTip=path;
+        Buttons();
+        int turn=++asked;
+        var thread=new Thread(delegate() {
+            var found=new System.Collections.Generic.List<string>();
+            bool failed=false;
+            try
+            {
+                if(path==null)
+                {
+                    foreach(var d in DriveInfo.GetDrives()) if((d.DriveType==DriveType.Fixed || d.DriveType==DriveType.Removable) && d.IsReady) found.Add(d.Name);
+                }
+                else foreach(var d in new DirectoryInfo(path).GetDirectories())
+                    if((d.Attributes&(FileAttributes.Hidden|FileAttributes.System))==0) found.Add(d.FullName);
+            }
+            catch(Exception) { failed=true; }
+            found.Sort(StringComparer.CurrentCultureIgnoreCase);
+            Dispatcher.BeginInvoke(new Action(delegate { if(turn==asked && browsing) List(found,failed); }));
+        });
+        thread.IsBackground=true;
+        thread.Start();
+    }
+    void List(System.Collections.Generic.List<string> found,bool failed)
+    {
+        folders.Children.Clear();
+        reel.ScrollToTop();
+        foreach(string path in found)
+        {
+            string to=path, name=Path.GetFileName(path);
+            var row=new FolderRow(name==""?path:name,name=="");
+            row.Click+=delegate { Visit(to); };
+            folders.Children.Add(row);
+        }
+        if(found.Count==0)
+        {
+            var none=Look.Text(14,failed?Look.Amber:Look.Muted,false);
+            none.Text=T(failed?39:38);
+            none.Margin=new Thickness(12,10,12,10);
+            folders.Children.Add(none);
+        }
+        Move.From(folders,OpacityProperty,0,1,160,Curve.Out);
     }
     static void Typography(TextBlock t) { System.Windows.Documents.Typography.SetNumeralAlignment(t,FontNumeralAlignment.Tabular); }
     void Place(Panel box,string label,string path)
@@ -341,12 +437,12 @@ class SetupWindow : Window
     }
     void Buttons()
     {
-        next.Say(T(page==Page.Options?(updating?30:12):page==Page.Done?15:page==Page.Ask?18:page>=Page.Removed?25:3));
+        next.Say(T(page==Page.Options?(browsing?37:updating?30:12):page==Page.Done?15:page==Page.Ask?18:page>=Page.Removed?25:3));
         back.Say(T(page==Page.Ask?5:4));
         Fade(next,!Working);
         Fade(back,page==Page.Terms || page==Page.Options || page==Page.Ask);
         Fade(close,!Working);
-        bool dim=page==Page.Terms && !Accepted;
+        bool dim=page==Page.Terms && !Accepted || browsing && here==null;
         if(page==Page.Ask) next.Paint(Look.Red,Look.Black);
         else if(page==Page.Done) next.Paint(Look.Green,Look.Black);
         else if(dim || page>=Page.Removed) next.Paint(Look.Control,dim?Look.Muted:Look.White);
@@ -380,6 +476,15 @@ class SetupWindow : Window
     {
         if(Working) return;
         if(page==Page.Terms && !Accepted) { Refuse(accept.Slip); return; }
+        if(browsing)
+        {
+            if(here==null) { Refuse(next.Slip); return; }
+            Folder=string.Equals(Path.GetFileName(here),Setup.Product,StringComparison.OrdinalIgnoreCase)?here:Path.Combine(here,Setup.Product);
+            Error=null;
+            mark.Snap();
+            Leave();
+            return;
+        }
         if(page==Page.Options || page==Page.Ask)
         {
             if(Setup.Busy()) { Error=null; Notice(); Refuse(next.Slip); return; }
@@ -478,51 +583,47 @@ class SetupWindow : Window
         +"</Track></Border></ControlTemplate></Setter.Value></Setter></Style></ScrollViewer.Resources></ScrollViewer>";
 }
 
-// The folder chooser of current Windows; the one in WinForms is from the nineties.
-static class FolderPicker
+/// Something nobody foresaw. In the looks of the rest, and only in a box of Windows
+/// if WPF itself is what failed.
+class Trouble : Window
 {
-    [ComImport,Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class Dialog {}
-    [ComImport,Guid("42f85136-db7e-439c-85f1-e4075d135fc8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IFileDialog
+    Trouble(string why)
     {
-        [PreserveSig] int Show(IntPtr owner);
-        void SetFileTypes(uint n,IntPtr types);
-        void SetFileTypeIndex(uint i);
-        void GetFileTypeIndex(out uint i);
-        void Advise(IntPtr events,out uint cookie);
-        void Unadvise(uint cookie);
-        void SetOptions(uint options);
-        void GetOptions(out uint options);
-        void SetDefaultFolder(IShellItem item);
-        void SetFolder(IShellItem item);
-        void GetFolder(out IShellItem item);
-        void GetCurrentSelection(out IShellItem item);
-        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
-        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
-        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
-        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
-        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
-        void GetResult(out IShellItem item);
+        Title=Setup.Product;
+        Width=460; SizeToContent=SizeToContent.Height;
+        WindowStartupLocation=WindowStartupLocation.CenterScreen;
+        ResizeMode=ResizeMode.NoResize;
+        Background=Brushes.Black;
+        UseLayoutRounding=true;
+        TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
+        TextOptions.SetTextHintingMode(this,TextHintingMode.Animated);
+        FontFamily=Look.Font(Setup.language);
+        WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=60, ResizeBorderThickness=new Thickness(0), GlassFrameThickness=new Thickness(0,0,0,1), CornerRadius=new CornerRadius(0) });
+        var box=new StackPanel { Margin=new Thickness(26,24,26,22) };
+        var head=Look.Text(20,Look.White,true);
+        head.Text=Setup.T(26);
+        head.Margin=new Thickness(0,0,0,10);
+        var body=Look.Text(14,Look.Amber,false);
+        body.Text=why;
+        body.Margin=new Thickness(0,0,0,22);
+        var ok=new Push(Look.Accent) { MinWidth=130, HorizontalAlignment=HorizontalAlignment.Right, IsDefault=true, IsCancel=true };
+        ok.Say(Setup.T(25));
+        ok.Click+=delegate { Close(); };
+        box.Children.Add(head);
+        box.Children.Add(body);
+        box.Children.Add(ok);
+        var at=new TranslateTransform();
+        box.RenderTransform=at;
+        Content=new Border { BorderBrush=Look.B(Look.Line), BorderThickness=new Thickness(1), Child=new Glass(Face.Sheet,Look.Panel,0,box) };
+        Move.From(at,TranslateTransform.YProperty,10,0,230,Curve.Out);
+        Move.From(box,OpacityProperty,0,1,200,Curve.Out);
+        Loaded+=delegate { ok.Focus(); };
     }
-    [ComImport,Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IShellItem
+    internal static void Tell(string why)
     {
-        void BindToHandler(IntPtr context,ref Guid handler,ref Guid iid,out IntPtr result);
-        void GetParent(out IShellItem parent);
-        void GetDisplayName(uint form,[MarshalAs(UnmanagedType.LPWStr)] out string name);
+        try { new Trouble(why).ShowDialog(); }
+        catch(Exception) { MessageBox.Show(Setup.T(26)+"\n"+why,Setup.Product); }
     }
-    internal static string Ask(Window owner,string title)
-    {
-        var dialog=(IFileDialog)new Dialog();
-        uint options;
-        dialog.GetOptions(out options);
-        dialog.SetOptions(options|0x20|0x40); // folders, on a real disk
-        dialog.SetTitle(title);
-        if(dialog.Show(new WindowInteropHelper(owner).Handle)!=0) return null;
-        IShellItem item;
-        dialog.GetResult(out item);
-        string path;
-        item.GetDisplayName(0x80058000,out path);
-        return path;
-    }
+    /// Without waiting for an answer, for the image tests.
+    internal static Window Open(string why) { return new Trouble(why); }
 }

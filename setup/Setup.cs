@@ -8,12 +8,12 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Suite Print Setup")]
 [assembly: AssemblyCompany("Estevão Braga")]
-[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
 
 // Installs, updates and removes. The window is in Window.cs.
 static class Setup
 {
-    internal const string Version="2.3.0", Product="Suite Print", Exe=Product+".exe", Un="RemoveSuitePrint.exe", Lang="SuitePrint.language";
+    internal const string Version="2.4.0", Product="Suite Print", Exe=Product+".exe", Un="RemoveSuitePrint.exe", Lang="SuitePrint.language";
     const string Key=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\EstevaoBraga.SuitePrint";
     static readonly string[] Codes={"en","pt-BR","ru","zh-CN","ja"};
     internal static int language;
@@ -43,12 +43,12 @@ static class Setup
             // Ends without the crash window of Windows, but never in silence.
             app.DispatcherUnhandledException+=delegate(object s,System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e) {
                 e.Handled=true;
-                MessageBox.Show(T(26)+"\n"+e.Exception.Message,Product);
+                Trouble.Tell(e.Exception.Message);
                 app.Shutdown(1);
             };
             app.Run(new SetupWindow(first));
         }
-        catch(Exception ex) { MessageBox.Show(T(26)+"\n"+ex.Message,Product); }
+        catch(Exception ex) { Trouble.Tell(ex.Message); }
     }
     static string Self { get { return Assembly.GetExecutingAssembly().Location; } }
     internal static bool Updating { get { return !string.IsNullOrEmpty(Root); } }
@@ -327,13 +327,19 @@ static class Setup
         { "The operation could not be completed.", "Não foi possível concluir a operação.", "Не удалось завершить операцию.", "操作未完成。", "操作を完了できませんでした。" },
         { "Use Browse to choose a parent folder. Setup adds a Suite Print subfolder.", "Escolha a pasta em Procurar. O instalador acrescenta a subpasta Suite Print.", "Выберите папку через «Обзор». Будет добавлена подпапка Suite Print.", "使用“浏览”选择父文件夹，安装程序将添加 Suite Print 子文件夹。", "「参照」で選んだ場所に Suite Print フォルダーを追加します。" },
         { "Update Suite Print", "Atualizar o Suite Print", "Обновить Suite Print", "更新 Suite Print", "Suite Print を更新" },
-        { "Version 2.3.0 keeps your screenshots, shortcut and settings.", "A versão 2.3.0 mantém suas capturas, o atalho e as preferências.", "Снимки и настройки сохранятся.", "保留截图、快捷键和设置。", "画像と設定は保持されます。" },
+        { "Version 2.4.0 keeps your screenshots, shortcut and settings.", "A versão 2.4.0 mantém suas capturas, o atalho e as preferências.", "Снимки и настройки сохранятся.", "保留截图、快捷键和设置。", "画像と設定は保持されます。" },
         { "Update", "Atualizar", "Обновить", "更新", "更新する" },
         { "Installing…", "Instalando…", "Установка…", "正在安装…", "インストール中…" },
         { "Updating…", "Atualizando…", "Обновление…", "正在更新…", "更新中…" },
         { "Uninstalling…", "Desinstalando…", "Удаление…", "正在卸载…", "アンインストール中…" },
         { "All done", "Tudo pronto", "Готово", "已完成", "完了しました" },
         { "Update complete", "Atualização concluída", "Обновление завершено", "更新完成", "更新が完了しました" },
+        { "Where to install", "Onde instalar", "Куда установить", "安装到哪里", "インストールする場所" },
+        { "Choose this folder", "Usar esta pasta", "Выбрать эту папку", "使用此文件夹", "このフォルダーを使う" },
+        { "No folders in here", "Nenhuma pasta aqui dentro", "Здесь нет папок", "此处没有文件夹", "フォルダーはありません" },
+        { "This folder cannot be opened.", "Não foi possível abrir esta pasta.", "Не удалось открыть эту папку.", "无法打开此文件夹。", "このフォルダーを開けません。" },
+        { "This computer", "Este computador", "Этот компьютер", "此电脑", "この PC" },
+        { "Up one level", "Subir um nível", "На уровень выше", "上一级", "一つ上へ" },
     };
 }
 

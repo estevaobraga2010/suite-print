@@ -40,7 +40,7 @@ pub const WORDS: &[[&str; 5]] = &[
     ["Recording shortcut", "Atalho de gravação", "Клавиши для записи", "录制快捷键", "録画用ショートカット"],
     ["Replay shortcut", "Atalho do replay", "Клавиши для повтора", "回放快捷键", "リプレイ用ショートカット"],
     ["Clip shortcut", "Atalho do clipe", "Клавиши для клипа", "片段快捷键", "クリップ用ショートカット"],
-    ["Use A–Z, F1–F24 or PrtSc.", "Use A–Z, F1–F24 ou PrtSc.", "Выберите A–Z, F1–F24 или PrtSc.", "使用 A–Z、F1–F24 或 PrtSc。", "A–Z、F1–F24、PrtSc を選択してください。"],
+    ["Press the shortcut you want", "Pressione o comando que você quer", "Нажмите нужное сочетание", "请按下想要的快捷键", "使いたいキーを押してください"],
     ["Using the processor, which takes speed from the game", "Usando o processador, o que pesa mais no jogo", "Используется процессор, это замедляет игру", "正在使用处理器，会影响游戏流畅度", "プロセッサを使用中のため、ゲームが重くなります"],
     ["Shortcuts", "Atalhos", "Клавиши", "快捷键", "ショートカット"],
     ["Each minute of video takes about {} MB", "Cada minuto de vídeo ocupa cerca de {} MB", "Минута видео занимает около {} МБ", "每分钟视频约占 {} MB", "動画 1 分あたり約 {} MB です"],

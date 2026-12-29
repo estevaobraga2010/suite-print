@@ -4,6 +4,7 @@
 
 - [A janela](#a-janela)
 - [Capturar e editar](#capturar-e-editar)
+- [Atalhos](#atalhos)
 - [Vídeo e replay](#vídeo-e-replay)
 - [Tela e som](#tela-e-som)
 
@@ -16,7 +17,7 @@
 
 ## Capturar e editar
 
-- O atalho inicial é **Ctrl + Shift + S**. Se o atalho estiver ocupado, selecione outra combinação e clique em **Salvar atalho**. As duas versões compartilham o atalho e a preferência de salvar diretamente.
+- O atalho inicial é **Ctrl + Shift + S**. Para trocar, veja [Atalhos](#atalhos). As duas versões compartilham o atalho e a preferência de salvar diretamente.
 - **Selecionar área dentro do jogo** define o que o atalho faz em jogos em tela cheia. Ligado, o app congela a imagem e você arrasta para escolher a área; depois, o editor abre. Desligado, a tela inteira é salva direto em **Capturas**, sem sair do jogo. O jogo pode minimizar quando a seleção recebe o foco em tela cheia exclusiva.
 - **Espaço** seleciona a imagem inteira. **Esc** ou o botão direito cancela o recorte. O tamanho exibido durante a seleção corresponde aos pixels de origem, inclusive quando o monitor está esticando a imagem.
 - O **temporizador** permite abrir menus antes da captura. Para capturar imediatamente, escolha **Sem atraso**.
@@ -28,17 +29,23 @@
 - Em **Texto**, clique para inserir, arraste para mover e use a alça para redimensionar. Dois cliques editam o texto e **Delete** o remove. **Ctrl + Enter** aplica. Em **Inserir imagem**, escolha o arquivo: ela aparece no centro da captura, pronta para arrastar, redimensionar pelos cantos ou girar pela alça. Perto do meio da captura aparecem linhas de guia: a imagem é puxada aos poucos e a linha fica azul quando está centralizada. Ao girar, o ângulo aparece no alto e a imagem para em 0°. Segure **Shift** para mover ou girar sem o ímã. **Excluir imagem**, embaixo, ou **Delete** remove a imagem selecionada.
 - Para mexer em um texto ou imagem, clique nele com qualquer ferramenta: o editor troca de ferramenta sozinho. Com uma ferramenta de desenho, clicar seleciona e arrastar desenha por cima. Entre **Texto** e **Inserir imagem**, basta clicar no que você quer mexer. Para escrever sobre uma imagem, crie o texto fora dela e arraste. O texto usa as mesmas guias de centro da imagem.
 - O botão com o nome da fonte abre a lista de fontes instaladas. Digite para buscar, use a roda ou as setas para percorrer e clique para aplicar. Negrito, itálico, sublinhado, tachado e tamanho ficam na parte de baixo. **Esc** ou **Enter** fecha.
+- **Cor** abre o seletor: arraste no quadro e na faixa de cores, clique em uma cor pronta ou digite o código, como `2B65FF`. **Ctrl + V** cola um código. Com algo selecionado, a cor dele muda na hora, e **Ctrl + Z** desfaz a escolha inteira. **Esc**, **Enter** ou um clique fora fecham.
+- **Salvar PNG** e **Inserir imagem** abrem as pastas dentro do próprio aplicativo: os lugares ficam à esquerda, e **Backspace** (ao inserir) ou a seta sobem um nível. Ao salvar, digite o nome e pressione **Enter**. Se já existir um arquivo igual, o programa pede confirmação antes de substituir.
 - **Ctrl + Z** desfaz, **Ctrl + Y** refaz, **Ctrl + C** copia a imagem final e **Ctrl + S** salva em PNG. A roda do mouse amplia ou reduz sempre a partir do centro, e a imagem não sai do lugar. Quando ela fica maior que a tela, o botão direito a arrasta até as bordas; **Ctrl + 0** ajusta a imagem. O zoom não altera a resolução salva.
+
+## Atalhos
+
+Na aba **Atalhos**, clique no atalho que quer trocar e pressione o comando desejado: ele aparece na tela. **Gravar de novo** repete, e **Salvar atalho** ou **Enter** confirma. Se preferir, monte o comando com os botões **Ctrl**, **Alt** e **Shift** e a lista de teclas. **Esc** desiste. **Padrão** volta ao atalho original daquela função.
+
+Vale quase qualquer tecla, sozinha ou com Ctrl, Alt e Shift. Ficam de fora **Esc**, **Enter**, a tecla **Windows**, os botões do mouse e duas letras juntas, porque o Windows não os aceita ou já os usa. Uma letra ou número sozinho deixa de funcionar nos outros programas enquanto o Suite Print estiver aberto, e o aplicativo avisa antes de salvar.
+
+Se o comando estiver em uso, o aplicativo mantém o anterior. O atalho em amarelo indica que o Windows não o liberou ao abrir o programa.
 
 ## Vídeo e replay
 
 O vídeo é gerado em H.264, com áudio AAC estéreo, em MP4. Na primeira abertura, o programa reconhece a placa de vídeo e testa o codificador dela por um instante, com uma imagem de exemplo, sem capturar a tela nem salvar nada: NVENC (NVIDIA), AMF (AMD) ou Quick Sync (Intel). O escolhido aparece em **Vídeo**, ao lado de H.264. O teste se repete quando a placa ou o driver muda.
 
 Se o codificador da placa falhar, o programa tenta o codificador de vídeo do Windows (**GPU**) e, por último, o processador (**CPU**, em âmbar), que pesa mais no jogo. Nesse caso, atualize o driver de vídeo e abra o programa de novo.
-
-Na aba **Atalhos**, clique no atalho de gravação, replay ou clipe. Pressione a nova combinação ou use os botões e a lista de teclas. Selecione **Salvar atalho** ou pressione **Enter**. Para desfazer a edição, pressione **Esc**. Para voltar ao atalho original daquela função, clique em **Padrão** e salve.
-
-As teclas de função e PrtSc podem ser usadas sozinhas. Combine letras, números ou teclas do teclado numérico com Ctrl, Alt ou Shift. Se a combinação estiver em uso, o aplicativo preserva a anterior. O atalho em amarelo indica que o Windows não liberou o atalho ao abrir o programa.
 
 | Atalho global padrão | Função |
 | --- | --- |

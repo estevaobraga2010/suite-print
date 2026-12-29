@@ -106,6 +106,10 @@ unsafe fn painted(im: *mut gp::GpImage, size: (i32, i32), r: R) -> Option<Surfac
     gp::GdipDeleteGraphics(g);
     ok.then_some(s)
 }
+/// One picture outside the list, to be shown by itself.
+pub unsafe fn one(path: &Path) -> Option<Arc<Shot>> {
+    small(path).map(|face| Arc::new(Shot { path: path.into(), stamp: SystemTime::UNIX_EPOCH, face }))
+}
 /// The middle of the picture, filling 16:9.
 unsafe fn small(path: &Path) -> Option<Vec<u32>> {
     with_file(path, |im, w, h| {
