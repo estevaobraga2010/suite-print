@@ -109,9 +109,17 @@ struct Item<'a> {
     tone: u32,
     w: i32,
     h: i32,
+    help: Option<About>,
 }
 fn item<'a>(name: &'a str, text: &'a str, w: i32) -> Item<'a> {
-    Item { name, text, tone: MUTED, w, h: 0 }
+    Item { name, text, tone: MUTED, w, h: 0, help: None }
+}
+impl Item<'_> {
+    /// Puts a "?" after the name, which opens the explanation.
+    fn about(mut self, help: About) -> Self {
+        self.help = Some(help);
+        self
+    }
 }
 
 /// The status line speaks of the capture shortcut, not of a capture.
@@ -158,8 +166,12 @@ impl Ui {
             self.etched(f.lx, y, f.lr - f.lx);
             let at = y + (rh - th) / 2;
             let w = text_w(i);
-            self.stage.overflow |= self.width(i.name, 16, true) > w;
+            let name_w = self.width(i.name, 16, true);
+            self.stage.overflow |= name_w + if i.help.is_some() { 30 } else { 0 } > w;
             self.text(f.lx, at, w, 22, i.name, 16, true, FG);
+            if let Some(help) = i.help {
+                self.question(HELP + help as usize, f.lx, at, name_w);
+            }
             if !i.text.is_empty() {
                 let below = self.r(f.lx, at + 24, w, th - 24);
                 wrap_label(self.dc, below, i.text, self.u(SMALL), false, i.tone);
@@ -182,8 +194,29 @@ impl Ui {
         self.stage.overflow |= y > f.py + f.ph - 4;
         (spots, y)
     }
+    /// The "?" after the name of a setting. The name answers the click too.
+    unsafe fn question(&mut self, id: usize, x: i32, y: i32, name_w: i32) {
+        let area = self.r(x, y - 3, name_w + 34, 28);
+        self.hits.push((id, area));
+        let hover = area.inside(self.mouse);
+        let dot = self.r(x + name_w + 9, y + 1, 21, 21);
+        self.lift(id, dot);
+        let face = self.ink(Part::Fill, id, if hover { ACCENT } else { CONTROL_HOVER });
+        self.blob((dot.0 as f32, dot.1 as f32, dot.2 as f32, dot.3 as f32), dot.3 as f32 / 2., face);
+        let ink = self.ink(Part::Extra, id, if hover { FG } else { SOFT });
+        // A shape instead of a letter: a font centres its line, not the mark.
+        let size = 16. * self.scale as f32;
+        let hook: Vec<_> = (0..=14)
+            .map(|i| (190. + i as f32 * 15.).to_radians())
+            .map(|a: f32| (12. + 3.9 * a.cos(), 8.9 + 3.9 * a.sin()))
+            .chain([(12.3, 12.9), (12., 14.)])
+            .collect();
+        let (x, y) = (dot.0 as f32 + (dot.2 as f32 - size) / 2., dot.1 as f32 + (dot.3 as f32 - size) / 2.);
+        glyph(self.dc, x, y, size, &[Shape::Line(&hook), Shape::Dot(12., 18.9, 1.6)], ink, 1.9 * self.scale as f32);
+        self.settle();
+    }
     /// The four corners of a viewfinder, the mark of the app.
-    unsafe fn corners(&self, r: R, arm: i32, thick: i32, argb: u32) {
+    pub(super) unsafe fn corners(&self, r: R, arm: i32, thick: i32, argb: u32) {
         let (x2, y2) = (r.0 + r.2, r.1 + r.3);
         for (x, y, dx, dy) in [(r.0, r.1, 0, 0), (x2, r.1, 1, 0), (r.0, y2, 0, 1), (x2, y2, 1, 1)] {
             round_argb(self.dc, R(x - arm * dx, y - thick * dy, arm, thick), 0, argb, 0);
@@ -472,8 +505,8 @@ let h = self.ctl;
         });
         let widths = delays.each_ref().map(|t| (self.width(t, BODY, false) + 28).max(54));
         let list = [
-            item(s(60), word(2, lang), widths.iter().sum()),
-            item(s(48), word(3, lang), 56),
+            item(s(60), word(2, lang), widths.iter().sum()).about(About::Delay),
+            item(s(48), word(3, lang), 56).about(About::Area),
         ];
         // How the last capture went; the shortcut has its own tab.
         let status = if about_keys(a) { String::new() } else { a.status.clone() };
@@ -498,15 +531,15 @@ let h = self.ctl;
         let cpu = gpu::found() == Some(gpu::Kind::Cpu);
         let format = gpu::found().map_or("H.264".into(), |k| format!("H.264 · {}", k.name()));
         let format_w = self.width(&format, BODY, false) + 4;
-        let mut codec = item(l(3), if cpu { word(15, lang) } else { "" }, format_w);
+        let mut codec = item(l(3), if cpu { word(15, lang) } else { "" }, format_w).about(About::Format);
         if cpu {
             codec.tone = WARN;
         }
         let list = [
-            item(l(0), word(5, lang), wide),
-            item(l(1), "", 140),
-            item(l(2), word(7, lang), 140),
-            item(l(4), word(8, lang), 140),
+            item(l(0), word(5, lang), wide).about(About::Size),
+            item(l(1), "", 140).about(About::Fps),
+            item(l(2), word(7, lang), 140).about(About::Rate),
+            item(l(4), word(8, lang), 140).about(About::RateType),
             codec,
         ];
         let note = if locked { v.s(20).to_string() } else { String::new() };
@@ -533,14 +566,14 @@ let h = self.ctl;
         let wide = if f.compact { 200 } else { 300 };
         let device = if f.compact { 190 } else { 268 };
         let fault = v.mic.on && v.mic.fault();
-        let mut mic = item(v.s(41), if fault { v.s(44) } else { word(9, lang) }, device + self.ctl + 8);
+        let mut mic = item(v.s(41), if fault { v.s(44) } else { word(9, lang) }, device + self.ctl + 8).about(About::Mic);
         mic.h = self.ctl + 22;
         if fault {
             mic.tone = WARN;
         }
         let list = [
-            item(v.s(8), "", half * 2),
-            item(TEXT[5][lang], "", wide),
+            item(v.s(8), "", half * 2).about(About::Source),
+            item(TEXT[5][lang], "", wide).about(About::Game),
             mic,
         ];
         let note = if locked { v.s(20).to_string() } else { String::new() };
@@ -561,7 +594,7 @@ let h = self.ctl;
         let locked = v.running.is_some() || v.rec || v.replay;
         let ink = if locked { MUTED } else { FG };
         let note = if locked { v.s(20).to_string() } else { String::new() };
-        let (y, end) = self.rows(f, &[item(v.s(12), "", 170)], &[(note, WARN)]);
+        let (y, end) = self.rows(f, &[item(v.s(12), "", 170).about(About::Length)], &[(note, WARN)]);
         let len = format!("{} s", c.seconds);
         let keeps = word(23, lang).replace("{}", &c.seconds.to_string());
         let ram = word(6, lang).replace("{}", &c.estimate_mb().0.to_string());
@@ -580,14 +613,20 @@ let h = self.ctl;
             video(1, word(12, lang)),
             video(2, word(13, lang)),
         ];
-        let list = all.each_ref().map(|k| item(k.1, "", self.keys_width(&k.2, change)));
+        let help = [About::CaptureKey, About::RecordKey, About::ReplayKey, About::ClipKey];
+        let mut list: Vec<_> =
+            all.iter().zip(help).map(|(k, h)| item(k.1, "", self.keys_width(&k.2, change)).about(h)).collect();
+        let open = tour_word(17, lang);
+        let open_w = self.width(open, BODY, false) + 36;
+        list.push(item(tour_word(16, lang), "", open_w));
         // The caps already show the shortcut; only news about it is worth a line.
         let news = about_keys(a) && (a.error || !a.status.starts_with(a.cfg.s(11)));
         let status = if news { a.status.clone() } else { String::new() };
         let y = self.rows(f, &list, &[(status, if a.error { WARN } else { SOFT })]).0;
         // A shortcut that could not be registered shows in amber.
-        for ((id, _, keys, active), y) in all.iter().zip(y) {
-            self.keys_btn(*id, f.lr, y, keys, *active, change);
+        for ((id, _, keys, active), y) in all.iter().zip(&y) {
+            self.keys_btn(*id, f.lr, *y, keys, *active, change);
         }
+        self.btn(TOUR_OPEN, f.lr - open_w, y[4], open_w, self.ctl, open, Look::Normal);
     }
 }

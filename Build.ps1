@@ -17,9 +17,9 @@ try {
     if($LASTEXITCODE){throw 'Test build failed'}
     $runner=$messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'suiteprint' -and $_.executable } | Select-Object -Last 1 -ExpandProperty executable
     if(!$runner){throw 'Test executable not found'}
-    # The two slow tests run next to the others. render_ui stays with the rest: it reads a file written by editor_roundtrip.
-    $slow='tests::transitions_settle','tests::transitions_settle_editor'
-    $groups=@("--exact $($slow[0])","--exact $($slow[1])","--exact --skip $($slow[0]) --skip $($slow[1]) --test-threads=1")
+    # The slow tests run next to the others, one process each. render_ui stays with the rest: it reads a file written by editor_roundtrip.
+    $slow='tests::transitions_settle','tests::transitions_settle_editor','tests::home_screen','tests::home_screen_asian','tests::tutorial'
+    $groups=@($slow | ForEach-Object { "--exact $_" })+"--exact --skip $($slow -join ' --skip ') --test-threads=1"
     New-Item -ItemType Directory -Path 'target\qa' -Force | Out-Null
     $jobs=for($i=0;$i -lt $groups.Count;$i++){
         $log="$PWD\target\qa\tests-$i.log"
@@ -62,7 +62,7 @@ try {
     try {
         if((Get-FileHash -InputStream $payload).Hash -ne (Get-FileHash 'Suite Print.exe').Hash){throw 'Payload mismatch'}
     } finally { $payload.Dispose() }
-    Write-Host 'Suite Print 2.4.0 - OK'
+    Write-Host 'Suite Print 2.5.0 - OK'
 } finally {
     $env:PATH=$originalPath
     $env:CARGO_HOME=$originalCargo

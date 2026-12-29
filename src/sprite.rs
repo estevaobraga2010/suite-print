@@ -28,7 +28,9 @@ impl Image {
     pub unsafe fn open(path: &Path) -> Option<Self> {
         // From a copy in memory: GDI+ keeps a file it opened locked for as long as
         // the picture lives, clones included.
-        let data = fs::read(path).ok()?;
+        Self::read(&fs::read(path).ok()?)
+    }
+    pub unsafe fn read(data: &[u8]) -> Option<Self> {
         let stream = SHCreateMemStream(data.as_ptr(), data.len() as u32);
         if stream.is_null() {
             return None;

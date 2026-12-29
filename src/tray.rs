@@ -350,6 +350,17 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, w: usize, l: isize) ->
     });
     done.unwrap_or_else(|| DefWindowProcW(hwnd, msg, w, l))
 }
+/// The menu at rest with its main entries, for the tutorial.
+pub(super) unsafe fn tray_picture(a: &App, scale: f64, zoom: f32, alpha: f32) -> Option<Surface> {
+    let mut t = Tray::new(a, (0, 0), R(0, 0, 4000, 4000), scale);
+    t.rows.retain(|r| matches!(r.id, 4 | REC | REPLAY | CLIP | 6 | 7));
+    t.stage.motion.instant = true;
+    let gaps = t.rows.iter().filter(|r| r.gap).count() as i32;
+    let tall = PAD * 2 + t.rows.len() as i32 * LINE_H + gaps * GAP_H;
+    let mut ui = t.canvas(t.size.0, (tall as f64 * scale).round() as i32)?;
+    ui.tray(&t.rows);
+    lay(&ui.buf, scale, ROUND, (1., 1.), zoom, alpha)
+}
 /// Whether `hwnd` is the menu, which handles its own keys.
 pub fn is_tray(hwnd: HWND) -> bool {
     OPEN.with(|t| t.try_borrow().is_ok_and(|t| t.as_ref().is_some_and(|t| t.hwnd == hwnd)))

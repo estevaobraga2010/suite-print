@@ -43,7 +43,7 @@ use platform::*;
 mod studio;
 mod ui;
 use studio::*;
-use ui::{Files, News, Palette, Picker, Toast, Topic, TOAST_TIMER};
+use ui::{Files, News, Palette, Picker, Toast, Tour, Topic, TOAST_TIMER};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 
 #[derive(PartialEq, Eq, Copy, Clone)]
@@ -148,6 +148,8 @@ struct App {
     picker: Option<Picker>,
     palette: Option<Palette>,
     files: Option<Files>,
+    /// The tutorial over the home screen. A capture can happen meanwhile.
+    tour: Option<Tour>,
     /// Folder last used to insert and to save.
     files_at: [Option<PathBuf>; 2],
     fonts: Rc<Vec<String>>,
@@ -233,6 +235,7 @@ impl App {
             picker: None,
             palette: None,
             files: None,
+            tour: None,
             files_at: [None, None],
             fonts: Rc::default(),
             toasts: vec![],
@@ -875,6 +878,10 @@ impl App {
             self.redraw();
             return;
         }
+        if self.tour.is_some() && self.mode == Mode::Settings {
+            self.close_tour();
+            return;
+        }
         if !self.input.is_null() {
             self.end_text(false);
             return;
@@ -1091,6 +1098,12 @@ impl App {
                     self.persist("quick-save.txt", if self.cfg.quick { "1" } else { "" });
                 }
                 13 => self.request(true),
+                ui::TOUR_OPEN => self.open_tour(),
+                ui::HELP..=ui::HELP_LAST => {
+                    self.explain(id - ui::HELP);
+                    return;
+                }
+                ui::TOUR_NEXT..=ui::TOUR_SKIP => self.tour_action(id),
                 recent::SHOT..recent::SHOT_END => {
                     self.open_recent(id - recent::SHOT);
                     return;
@@ -1460,6 +1473,14 @@ impl App {
             }
             return;
         }
+        if self.tour.is_some() && self.mode == Mode::Settings && key != VK_F11 as usize {
+            self.tour_key(key);
+            return;
+        }
+        if key == VK_F1 as usize && self.mode == Mode::Settings && self.pressed == 0 {
+            self.open_tour();
+            return;
+        }
         if !self.input.is_null() {
             if key == 27 || ctrl && key == 13 {
                 self.end_text(key != 27)
@@ -1606,6 +1627,7 @@ impl App {
             WM_HOTKEY if self.studio.hot.action(w).is_some() => {
                 let action = self.studio.hot.action(w).unwrap();
                 self.studio.invoke(action, hwnd, (0, 0), &self.cfg, true);
+                self.answer_first();
                 if self.mode == Mode::Settings {
                     self.redraw();
                 }
@@ -1683,6 +1705,8 @@ impl App {
             }
             // Holding F11 must not flicker in and out.
             WM_KEYDOWN if w == VK_F11 as usize && l & (1 << 30) != 0 => {}
+            // Nor may holding Enter run through the tutorial.
+            WM_KEYDOWN if self.tour.is_some() && self.mode == Mode::Settings && l & (1 << 30) != 0 => {}
             WM_KEYDOWN => self.keyboard(w),
             WM_CHAR if self.picker.is_some() => self.picker_type(w),
             WM_CHAR if self.palette.is_some() => self.palette_type(w),
@@ -1731,6 +1755,7 @@ impl App {
                     self.action(w);
                     // "Game only" with no game asks the question here.
                     if self.studio.ask.is_some() {
+                        self.answer_first();
                         self.settings();
                     }
                 }
@@ -1920,6 +1945,7 @@ fn main() {
         record::recover(app.studio.cfg.ff.clone(), app.studio.cfg.folder.clone());
         tray(hwnd, NIM_ADD);
         app.settings();
+        app.welcome();
         APP.with(|a| *a.borrow_mut() = Some(app));
         InvalidateRect(hwnd, null(), 0);
         APP.with(|a| {

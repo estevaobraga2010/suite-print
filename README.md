@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/vers%C3%A3o-2.4.0-2B65FF" alt="Versão 2.4.0">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-2.5.0-2B65FF" alt="Versão 2.5.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2B65FF" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/feito%20em-Rust-FF2D46" alt="Feito em Rust">
   <img src="https://img.shields.io/badge/idiomas-5-00E676" alt="5 idiomas">
@@ -27,6 +27,7 @@ O Suite Print captura a tela, edita a imagem, grava vídeo e salva os últimos s
 | **Gravação** | Vídeo MP4 de 720p a 4K, a 30 ou 60 quadros por segundo, em H.264, codificado pela placa de vídeo: NVIDIA, AMD ou Intel. |
 | **Replay** | Guarda sempre os últimos 5 a 120 segundos na memória. Um atalho salva o trecho sem interromper nada. |
 | **Som** | Som do computador ou só do jogo, com microfone opcional. |
+| **Ajuda** | Tutorial rápido na primeira abertura e um **?** ao lado de cada ajuste, com a explicação. |
 | **Idiomas** | Português, inglês, russo, chinês e japonês. |
 
 ## Imagens
@@ -116,7 +117,7 @@ O script roda os testes, gera `Suite Print.exe` e `Instalador\Suite Print Setup.
 | --- | --- |
 | `src` | Aplicativo, testes e o programa que grava ícone e versão no executável |
 | `setup` | Instalador e desinstalador |
-| `assets` | Ícone, gerado por `node tools/icon.mjs`, e fonte Montserrat |
+| `assets` | Ícone, gerado por `node tools/icon.mjs`, paisagem de exemplo e fonte Montserrat |
 | `Media` | FFmpeg e suas licenças |
 | `docs` | Manual e imagens do README |
 | `tools` | Geradores do ícone, do banner e da cena de exemplo |

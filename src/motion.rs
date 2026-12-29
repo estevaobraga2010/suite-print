@@ -40,6 +40,8 @@ pub enum Part {
     Done,
     Cap,
     Pop,
+    /// The tutorial: the story of its picture (0) and the turn of a page (1).
+    Tour,
     /// Something was selected (0) or let go (1).
     Pick,
 }

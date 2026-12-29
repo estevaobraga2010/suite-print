@@ -19,7 +19,7 @@ fn stretched_coordinates() {
 fn translations() {
     assert_eq!(strings::WORDS.len(), 49);
     assert_eq!(strings::EXTRA.len(), 20);
-    for row in strings::WORDS.iter().chain(strings::EXTRA).chain(ui::TEXT) {
+    for row in strings::WORDS.iter().chain(strings::EXTRA).chain(ui::TEXT).chain(ui::TOUR_WORDS).chain(ui::HELP_TEXTS) {
         assert!(row.iter().all(|s| !s.is_empty()));
     }
 }
@@ -335,7 +335,7 @@ fn zoom_ends_without_a_jump() {
             a.mode = Mode::Editor;
             a.size = (1160, 790);
             a.stage = ui::Stage::new(Motion::new(false));
-            a.doc = recent::whole(Path::new("tests/fixtures/scene.png")).and_then(|s| Doc::new(s));
+            a.doc = recent::whole(Path::new("assets/scene.png")).and_then(|s| Doc::new(s));
             let screen = Surface::new(1160, 790).unwrap();
             ui::paint(&mut a, screen.dc);
             for turn in [2., -4., 7.] {
@@ -1983,7 +1983,7 @@ fn editor_bars() {
             }
             a.mode = Mode::Editor;
             let mut d = Doc::new(Surface::new(960, 500).unwrap()).unwrap();
-            d.insert_image_centered(Rc::new(Image::open(Path::new("tests/fixtures/scene.png")).unwrap()));
+            d.insert_image_centered(Rc::new(Image::open(Path::new("assets/scene.png")).unwrap()));
             Rc::make_mut(&mut d.layers[0]).bounds = R(0, 0, 960, 500);
             d.selected = None;
             d.render();
@@ -2242,6 +2242,14 @@ unsafe fn hidden_window() -> HWND {
 /// is left without room. Pictures go to `target/qa/home-*.png`.
 #[test]
 fn home_screen() {
+    home_in(0..3);
+}
+/// Apart from the others only to run at the same time.
+#[test]
+fn home_screen_asian() {
+    home_in(3..5);
+}
+fn home_in(langs: std::ops::Range<usize>) {
     unsafe {
         let token = graphics();
         {
@@ -2254,7 +2262,7 @@ fn home_screen() {
             let sizes = [(900, 640), (1040, 720), (1140, 775), (1140, 860), (1366, 700), (1920, 1009), (1920, 1080), (2560, 1080), (2560, 1440)];
             let states = [("idle", false, false), ("rec", true, false), ("replay", false, true), ("run", true, true), ("bad", true, true), ("ask", false, false)];
             let mut wrong = vec![];
-            for (lang, code) in codes.iter().enumerate() {
+            for (lang, code) in codes.iter().enumerate().filter(|c| langs.contains(&c.0)) {
                 (a.studio.lang, a.cfg.lang) = (lang, lang);
                 JAPANESE.store(lang == 4, std::sync::atomic::Ordering::Relaxed);
                 for size in sizes {
@@ -2802,7 +2810,7 @@ fn readme_images() {
             a.studio.hot.release(null_mut());
 
             let mut d = Doc::new(Surface::new(960, 500).unwrap()).unwrap();
-            d.insert_image_centered(Rc::new(Image::open(Path::new("tests/fixtures/scene.png")).unwrap()));
+            d.insert_image_centered(Rc::new(Image::open(Path::new("assets/scene.png")).unwrap()));
             Rc::make_mut(&mut d.layers[0]).bounds = R(0, 0, 960, 500);
             d.selected = None;
             for (tool, ink, width, from, to) in [
@@ -3363,6 +3371,214 @@ fn card_pace() {
                 time(&mut a, "files idle", &mut |a, i| a.files_wheel(i % 8 > 3));
                 a.close_files();
             }
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// The tutorial in every language and size, what the keys do, and that it
+/// comes by itself only once. Pictures go to `target/qa/tour-*.png`.
+#[test]
+fn tutorial() {
+    unsafe {
+        let token = graphics();
+        {
+            let owner = hidden_window();
+            let mut a = home_app(owner);
+            a.cfg.dir = PathBuf::from("target/qa/tour-prefs");
+            let _ = fs::remove_dir_all(&a.cfg.dir);
+            a.recent = Some(recent::pretend(6));
+            gpu::pretend(Some(gpu::Kind::Nvenc));
+            let mut wrong = vec![];
+            for (size, dpi) in [((900, 640), 1.), ((1140, 860), 1.), ((1920, 1009), 1.), ((1350, 960), 1.5)] {
+                (a.size, a.scale) = (size, ui::zoom(size, dpi));
+                let out = Surface::new(size.0, size.1).unwrap();
+                for lang in 0..5 {
+                    (a.studio.lang, a.cfg.lang) = (lang, lang);
+                    a.open_tour();
+                    for page in 0..ui::PAGES {
+                        assert_eq!(a.tour.as_ref().unwrap().page, page);
+                        ui::paint(&mut a, out.dc);
+                        let name = format!("{lang}-{}-{page}", size.0);
+                        apart(&a.hits, size, &name);
+                        assert_eq!(a.hits.len(), if page == 0 || page + 1 == ui::PAGES { 2 } else { 3 });
+                        if a.stage.overflow {
+                            wrong.push(name.clone());
+                        }
+                        // Writing them all would take most of the test.
+                        if size.0 == 900 || lang == 1 {
+                            assert!(out.save(Path::new(&format!("target/qa/tour-{name}.png"))));
+                        }
+                        a.action(ui::TOUR_NEXT);
+                    }
+                    assert!(a.tour.is_none());
+                }
+            }
+            assert!(wrong.is_empty(), "no room: {wrong:?}");
+            // Seen: it does not come back by itself, only when asked.
+            a.welcome();
+            assert!(a.tour.is_none());
+            fs::remove_dir_all(&a.cfg.dir).unwrap();
+            a.welcome();
+            assert!(a.tour.is_some());
+            let page = |a: &App| a.tour.as_ref().map(|t| t.page);
+            a.keyboard(VK_LEFT as usize);
+            assert_eq!(page(&a), Some(0));
+            for _ in 0..9 {
+                a.keyboard(VK_RIGHT as usize);
+            }
+            assert_eq!((page(&a), a.tab), (Some(4), 0));
+            a.keyboard(VK_LEFT as usize);
+            assert_eq!(page(&a), Some(3));
+            // The recorder's question is not left hidden under the card.
+            a.studio.ask = Some(REC);
+            a.answer_first();
+            assert_eq!(page(&a), None);
+            a.studio.ask = None;
+            a.keyboard(VK_F1 as usize);
+            assert_eq!(page(&a), Some(0));
+            // The window's cross closes the tutorial before the window.
+            a.close();
+            assert_eq!(page(&a), None);
+
+            a.stage.motion.reduced = false;
+            (a.studio.lang, a.cfg.lang, a.size, a.scale) = (1, 1, (ui::W, ui::H), 1.);
+            let card = R(210, 150, 720, 560);
+            run(&mut a, "tour", card, &mut |a| a.open_tour());
+            for i in 1..ui::PAGES {
+                run(&mut a, &format!("tour-{i}"), card, &mut |a| a.tour_step(false));
+            }
+            run(&mut a, "tour-back", card, &mut |a| a.tour_step(true));
+            run(&mut a, "tour-close", card, &mut |a| a.close_tour());
+            fs::remove_dir_all(&a.cfg.dir).unwrap();
+            gpu::pretend(None);
+            a.studio.hot.release(owner);
+            DestroyWindow(owner);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Frames of the tutorial while a page turns and its picture plays.
+#[test]
+#[ignore = "benchmark"]
+fn tour_pace() {
+    unsafe {
+        let token = graphics();
+        {
+            for size in [(1140, 860), (1920, 1009)] {
+                let mut a = home_app(null_mut());
+                a.cfg.dir = PathBuf::from("target/qa/tour-pace");
+                a.stage = ui::Stage::new(Motion::new(false));
+                (a.size, a.scale) = (size, ui::zoom(size, 1.));
+                let out = Surface::new(size.0, size.1).unwrap();
+                ui::paint(&mut a, out.dc);
+                a.open_tour();
+                for page in 0..ui::PAGES {
+                    let (mut all, mut worst, mut n) = (0f64, 0f64, 0);
+                    let mut first = 0.;
+                    while n == 0 || a.stage.motion.busy() {
+                        let t = std::time::Instant::now();
+                        ui::paint(&mut a, out.dc);
+                        GdiFlush();
+                        let ms = t.elapsed().as_secs_f64() * 1000.;
+                        if n == 0 { first = ms } else { worst = worst.max(ms) }
+                        (all, n) = (all + ms, n + 1);
+                    }
+                    println!("{} page {page}: first {first:.1}, mean {:.1}, worst {worst:.1} ms", size.0, all / n as f64);
+                    a.tour_step(false);
+                }
+                a.studio.hot.release(null_mut());
+            }
+            let _ = fs::remove_dir_all("target/qa/tour-pace");
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// The "?" has the same room on opposite sides of its circle, at any scale.
+#[test]
+fn question_is_centred() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = home_app(null_mut());
+            a.tab = 1;
+            fs::create_dir_all("target/qa").unwrap();
+            for size in [(900, 640), (1140, 860), (1920, 1080), (2560, 1440)] {
+                (a.size, a.scale) = (size, ui::zoom(size, 1.));
+                let out = Surface::new(size.0, size.1).unwrap();
+                ui::paint(&mut a, out.dc);
+                let u = |n: f64| (n * a.scale).round() as i32;
+                let r = a.hits.iter().find(|h| h.0 == ui::HELP + 2).unwrap().1;
+                // The circle ends 4 units before the area that takes the click.
+                let side = u(21.);
+                let dot = R(r.0 + r.2 - u(4.) - side, r.1 + (r.3 - side) / 2, side, side);
+                let cut = R(dot.0 - 3, dot.1 - 3, side + 6, side + 6);
+                let near = out.crop(cut).unwrap();
+                let weigh = |least: u32| {
+                    let (mut x1, mut y1, mut x2, mut y2) = (i32::MAX, i32::MAX, 0, 0);
+                    for (i, p) in near.view().iter().enumerate() {
+                        if p & 255 >= least {
+                            let (x, y) = (i as i32 % near.w, i as i32 / near.w);
+                            (x1, y1, x2, y2) = (x1.min(x), y1.min(y), x2.max(x), y2.max(y));
+                        }
+                    }
+                    (x1 + x2, y1 + y2)
+                };
+                // Twice the middle of the circle and of the mark inside it.
+                let (circle, mark) = (weigh(0x36), weigh(0x90));
+                let big = Surface::new(near.w * 12, near.h * 12).unwrap();
+                StretchBlt(big.dc, 0, 0, big.w, big.h, near.dc, 0, 0, near.w, near.h, SRCCOPY);
+                assert!(big.save(Path::new(&format!("target/qa/question-{}.png", size.0))));
+                let off = ((circle.0 - mark.0).abs(), (circle.1 - mark.1).abs());
+                assert!(off.0 <= 1 && off.1 <= 1, "{off:?} half pixels off at {size:?}");
+            }
+            a.studio.hot.release(null_mut());
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Each "?" is on one tab, opens its own explanation, in every language, and
+/// Esc closes it. Pictures go to `target/qa/help-*.png`.
+#[test]
+fn explanations() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = home_app(null_mut());
+            gpu::pretend(Some(gpu::Kind::Nvenc));
+            (a.size, a.scale) = ((900, 640), 1.);
+            let out = Surface::new(900, 640).unwrap();
+            for lang in 0..5 {
+                (a.studio.lang, a.cfg.lang) = (lang, lang);
+                let mut seen = vec![];
+                for tab in 0..ui::TABS {
+                    a.tab = tab;
+                    ui::paint(&mut a, out.dc);
+                    let marks: Vec<_> = a.hits.iter().copied().filter(|h| (ui::HELP..=ui::HELP_LAST).contains(&h.0)).collect();
+                    for (id, r) in marks {
+                        // A real click, on the mark itself.
+                        let p = (r.0 + r.2 - 12, r.1 + r.3 / 2);
+                        a.mouse_event(WM_LBUTTONDOWN, p);
+                        a.mouse_event(WM_LBUTTONUP, p);
+                        let d = a.dialog.as_ref().expect("the explanation opens");
+                        assert_eq!(d.body, ui::HELP_TEXTS[id - ui::HELP][lang]);
+                        assert!(!d.title.is_empty());
+                        seen.push(id - ui::HELP);
+                        ui::paint(&mut a, out.dc);
+                        apart(&a.hits, a.size, "explanation");
+                        if lang == 1 || id == ui::HELP + 6 {
+                            assert!(out.save(Path::new(&format!("target/qa/help-{lang}-{}.png", id - ui::HELP))));
+                        }
+                        a.keyboard(27);
+                        assert!(a.dialog.is_none());
+                        a.mouse = (-1, -1);
+                        ui::paint(&mut a, out.dc);
+                    }
+                }
+                seen.sort();
+                assert_eq!(seen, (0..ui::HELP_TEXTS.len()).collect::<Vec<_>>());
+            }
+            gpu::pretend(None);
+            a.studio.hot.release(null_mut());
         }
         gp::GdiplusShutdown(token);
     }

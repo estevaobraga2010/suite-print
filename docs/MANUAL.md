@@ -2,15 +2,21 @@
 
 [Voltar à página inicial](../README.md)
 
+- [Primeiros passos](#primeiros-passos)
 - [A janela](#a-janela)
 - [Capturar e editar](#capturar-e-editar)
 - [Atalhos](#atalhos)
 - [Vídeo e replay](#vídeo-e-replay)
 - [Tela e som](#tela-e-som)
 
+## Primeiros passos
+
+Na primeira vez que o aplicativo abre, um tutorial de cinco passos mostra como capturar, editar, gravar, usar o replay e encontrar o ícone perto do relógio. **Pular** ou **Esc** fecha, e as setas do teclado trocam de passo. Para ver de novo, pressione **F1** na tela principal ou use **Abrir tutorial**, na aba **Atalhos**.
+
 ## A janela
 
 - À esquerda ficam as ações: capturar, gravar, ligar o replay e salvar o clipe. À direita ficam os ajustes, em cinco abas: **Captura**, **Vídeo**, **Áudio**, **Replay** e **Atalhos**.
+- O **?** ao lado de cada ajuste explica o que ele faz. **Esc**, **Enter** ou **Entendi** fecha a explicação.
 - **Ctrl + Tab** ou as setas do teclado trocam de aba.
 - A janela pode ser aumentada ou maximizada, e os botões e as letras crescem junto. **F11** liga e desliga a tela cheia, também no editor.
 - Em **Captura**, **Últimas capturas** mostra as imagens mais recentes. Clique em uma para abri-la no editor.

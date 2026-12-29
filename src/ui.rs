@@ -20,12 +20,22 @@ mod toast;
 mod tray;
 #[path = "notice.rs"]
 mod notice;
+#[path = "tour.rs"]
+mod tour;
+#[path = "help.rs"]
+mod help;
 pub use picker::Picker;
 pub use files::*;
 pub use palette::*;
 pub use toast::*;
 pub use tray::*;
 pub use notice::notice;
+pub use tour::*;
+pub use help::{HELP, HELP_LAST};
+#[cfg(test)]
+pub use help::TEXTS as HELP_TEXTS;
+use help::About;
+use tray::tray_picture;
 #[cfg(test)]
 pub use notice::notice_picture;
 pub use home::{word, zoom, DELAY, DELAYS, TAB, TABS};
@@ -247,6 +257,7 @@ pub struct Stage {
     /// Smaller copies of the document, for a zoom in movement.
     halves: Option<(usize, Vec<Surface>)>,
     float: Option<Float>,
+    album: tour::Album,
     /// Window width, language and level of the top bar as last drawn.
     bar: (i32, usize, u8),
     /// What is selected (layer and line of it), and what was until a moment ago.
@@ -271,6 +282,7 @@ impl Stage {
             canvas: None,
             halves: None,
             float: None,
+            album: Default::default(),
             bar: (0, 0, 0),
             chosen: None,
             overflow: false,
@@ -916,7 +928,7 @@ impl Ui {
         DrawIconEx(dc, self.u(rx), self.u(head), icon, self.u(44), self.u(44), 0, null_mut(), DI_NORMAL);
         self.text(rx + 56, head, rw - 56, 44, "Suite Print", 24, true, FG);
         if !c {
-            self.text_right(rx + rw - 60, head + 2, 60, 44, "2.4.0", SMALL, MUTED);
+            self.text_right(rx + rw - 60, head + 2, 60, 44, "2.5.0", SMALL, MUTED);
         }
         // Capture is what the app is for: a block of its own, always lit, with
         // the shortcut that does the same under its name.
@@ -1976,8 +1988,10 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
     // A layer that closed since the last frame leaves its picture, still in
     // the back buffer, to fade out.
     let sheet = a.mode == Mode::Settings && a.studio.hot.draft.is_some();
+    let tour = a.tour.as_ref().filter(|_| a.mode == Mode::Settings);
+    stage.album.turn(tour, buf.dc, repeat);
     let menu = a.popup.is_some() || a.picker.is_some() || a.palette.is_some();
-    let open = [menu, a.dialog.is_some() || a.files.is_some(), sheet];
+    let open = [menu, a.dialog.is_some() || a.files.is_some() || tour.is_some(), sheet];
     for (k, l) in stage.layers.iter_mut().enumerate() {
         if open[k] {
             continue;
@@ -2012,7 +2026,11 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
         hwnd: a.hwnd,
     };
     match a.mode {
-        Mode::Settings => ui.settings(a),
+        Mode::Settings => {
+            if !ui.still_home() {
+                ui.settings(a)
+            }
+        }
         Mode::Selection => ui.selection(a),
         Mode::Editor => {
             if let Some(doc) = &a.doc {
@@ -2036,6 +2054,7 @@ pub unsafe fn paint(a: &mut App, dc: HDC) {
         match (&a.dialog, &a.files) {
             (Some(dlg), _) => ui.dialog(dlg),
             (_, Some(f)) => ui.files(f, a),
+            _ if a.tour.is_some() && a.mode == Mode::Settings => ui.tour(a.tour.as_ref().unwrap(), a),
             _ => ui.ghost(DIALOG),
         }
         let gone = ui.toasts(&a.toasts, a.mode == Mode::Editor);

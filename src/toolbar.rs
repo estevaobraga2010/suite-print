@@ -371,6 +371,15 @@ impl Ui {
         }
         self.settle();
     }
+    /// The tools side by side, for the picture of the tutorial.
+    pub(super) unsafe fn tools_strip(&self, r: R) {
+        let arts = [Art::Pen, Art::Arrow, Art::Rect, Art::Eraser, Art::Text, Art::Image];
+        let step = r.2 / arts.len() as i32;
+        for (i, art) in arts.into_iter().enumerate() {
+            let slot = R(r.0 + i as i32 * step, r.1, step, r.3);
+            draw_art(self.dc, slot, art, 24. * self.scale as f32, FG, (2.2 * self.scale) as f32);
+        }
+    }
     /// One line of guidance over the bottom bar; two smaller ones if it is long.
     pub(super) unsafe fn guidance(&mut self, s: &str, foot: i32, w: i32, ink: u32) {
         let room = w - 24;
