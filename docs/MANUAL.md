@@ -2,9 +2,17 @@
 
 [Voltar à página inicial](../README.md)
 
+- [A janela](#a-janela)
 - [Capturar e editar](#capturar-e-editar)
 - [Vídeo e replay](#vídeo-e-replay)
 - [Tela e som](#tela-e-som)
+
+## A janela
+
+- À esquerda ficam as ações: capturar, gravar, ligar o replay e salvar o clipe. À direita ficam os ajustes, em cinco abas: **Captura**, **Vídeo**, **Áudio**, **Replay** e **Atalhos**.
+- **Ctrl + Tab** ou as setas do teclado trocam de aba.
+- A janela pode ser aumentada ou maximizada, e os botões e as letras crescem junto. **F11** liga e desliga a tela cheia, também no editor.
+- Em **Captura**, **Últimas capturas** mostra as imagens mais recentes. Clique em uma para abri-la no editor.
 
 ## Capturar e editar
 
@@ -20,7 +28,7 @@
 - Em **Texto**, clique para inserir, arraste para mover e use a alça para redimensionar. Dois cliques editam o texto e **Delete** o remove. **Ctrl + Enter** aplica. Em **Inserir imagem**, escolha o arquivo: ela aparece no centro da captura, pronta para arrastar, redimensionar pelos cantos ou girar pela alça. Perto do meio da captura aparecem linhas de guia: a imagem é puxada aos poucos e a linha fica azul quando está centralizada. Ao girar, o ângulo aparece no alto e a imagem para em 0°. Segure **Shift** para mover ou girar sem o ímã. **Excluir imagem**, embaixo, ou **Delete** remove a imagem selecionada.
 - Para mexer em um texto ou imagem, clique nele com qualquer ferramenta: o editor troca de ferramenta sozinho. Com uma ferramenta de desenho, clicar seleciona e arrastar desenha por cima. Entre **Texto** e **Inserir imagem**, basta clicar no que você quer mexer. Para escrever sobre uma imagem, crie o texto fora dela e arraste. O texto usa as mesmas guias de centro da imagem.
 - O botão com o nome da fonte abre a lista de fontes instaladas. Digite para buscar, use a roda ou as setas para percorrer e clique para aplicar. Negrito, itálico, sublinhado, tachado e tamanho ficam na parte de baixo. **Esc** ou **Enter** fecha.
-- **Ctrl + Z** desfaz, **Ctrl + Y** refaz, **Ctrl + C** copia a imagem final e **Ctrl + S** salva em PNG. A roda do mouse amplia ou reduz a partir do ponteiro, o botão direito arrasta a visualização e **Ctrl + 0** ajusta a imagem. O zoom não altera a resolução salva.
+- **Ctrl + Z** desfaz, **Ctrl + Y** refaz, **Ctrl + C** copia a imagem final e **Ctrl + S** salva em PNG. A roda do mouse amplia ou reduz sempre a partir do centro, e a imagem não sai do lugar. Quando ela fica maior que a tela, o botão direito a arrasta até as bordas; **Ctrl + 0** ajusta a imagem. O zoom não altera a resolução salva.
 
 ## Vídeo e replay
 
@@ -28,7 +36,7 @@ O vídeo é gerado em H.264, com áudio AAC estéreo, em MP4. Na primeira abertu
 
 Se o codificador da placa falhar, o programa tenta o codificador de vídeo do Windows (**GPU**) e, por último, o processador (**CPU**, em âmbar), que pesa mais no jogo. Nesse caso, atualize o driver de vídeo e abra o programa de novo.
 
-Clique no atalho exibido à direita de **Gravar**, **Ativar replay** ou **Salvar clipe**. Pressione a nova combinação ou use os botões e a lista de teclas. Selecione **Salvar atalho** ou pressione **Enter**. Para desfazer a edição, pressione **Esc**. Para voltar ao atalho original daquela função, clique em **Padrão** e salve.
+Na aba **Atalhos**, clique no atalho de gravação, replay ou clipe. Pressione a nova combinação ou use os botões e a lista de teclas. Selecione **Salvar atalho** ou pressione **Enter**. Para desfazer a edição, pressione **Esc**. Para voltar ao atalho original daquela função, clique em **Padrão** e salve.
 
 As teclas de função e PrtSc podem ser usadas sozinhas. Combine letras, números ou teclas do teclado numérico com Ctrl, Alt ou Shift. Se a combinação estiver em uso, o aplicativo preserva a anterior. O atalho em amarelo indica que o Windows não liberou o atalho ao abrir o programa.
 
@@ -40,15 +48,15 @@ As teclas de função e PrtSc podem ser usadas sozinhas. Combine letras, número
 
 Para gravar uma partida completa, abra o jogo, pressione **Ctrl + Shift + F8** e repita ao terminar. Para salvar só as jogadas, ligue o replay antes de jogar. Ao iniciar, ele está desligado. Ajuste a duração entre 5 e 120 segundos pelo menu e pelos botões **−** e **+**. O replay funciona como o Instant Replay da NVIDIA: guarda sempre os últimos segundos na memória, sem parar e sem gravar no disco. Ao apertar **Ctrl + Shift + F10** a qualquer momento, o app salva esse trecho. Se o replay acabou de ser ligado, o clipe tem o que houver até ali. O MP4 usa uma lista de edição para começar no intervalo escolhido, com precisão de quadro. Salvar um clipe não interrompe nem reinicia o replay. Ao desligar o replay, o trecho em memória que não foi salvo é descartado.
 
-Os modos podem funcionar juntos e compartilham uma sessão de codificação. Parar a gravação não desliga o replay. O painel e o menu da bandeja exibem os controles. Fechar o painel deixa o programa na bandeja. Para encerrar, escolha **Sair** e aguarde a finalização do MP4. Se o Windows for interrompido antes da finalização de uma gravação, um arquivo de recuperação .ts poderá permanecer na pasta de vídeos.
+Os modos podem funcionar juntos e compartilham uma sessão de codificação. Parar a gravação não desliga o replay. O painel e o menu da bandeja exibem os controles. Fechar o painel deixa o programa na bandeja. Para encerrar, escolha **Sair** e aguarde a finalização do MP4. Se o Windows for interrompido antes da finalização de uma gravação, um arquivo de recuperação .ts poderá permanecer na pasta de vídeos. Ao abrir de novo, o programa o transforma em MP4.
 
 ### Tela e som
 
 - O vídeo inclui a **tela 1 inteira**, inclusive notificações e outras janelas que ficarem visíveis. A saída é 16:9, esticando quadros 4:3 sem adicionar barras. Se o próprio jogo já desenhar barras dentro da imagem, elas estarão no vídeo. Para evitar mudanças de modo no início, comece com o jogo já em tela cheia. O aplicativo usa duplicação da tela do Windows. Conteúdo protegido ou drivers incompatíveis podem impedir a captura.
 - **Desktop inteiro** grava o som de todos os programas, menos o do próprio Suite Print.
 - **Microfone** soma a sua voz ao som do vídeo e vem desligado. Clique no ícone para ligar (verde) ou mutar (risco vermelho), na janela ou no menu da bandeja, inclusive durante a gravação e o replay. Escolha o dispositivo na lista ao lado; a barra sobe quando a sua voz chega. O Suite Print só abre o microfone quando ele está ligado e a janela está visível ou há gravação ou replay.
-- Em **Selecionar jogo**, escolha o executável em execução, por exemplo **cs2.exe**. Outra opção é escolher **Só o jogo** com **Jogo em foco** e ligar a gravação ou o replay pelo atalho enquanto o jogo estiver em primeiro plano. O som fica vinculado àquele processo e seus filhos. Isso não limita a imagem à janela do jogo. Ao encerrar o processo, a gravação e o replay param. Se reiniciar o jogo, selecione o processo novamente.
-- Para mudar as opções, primeiro desligue a gravação e o replay. Escolha resolução, quadros por segundo, bitrate e modo de taxa na seção **Vídeo**. Clique no nome de um ajuste para ver a explicação. O padrão inicial é 1080p60 a 12 Mb/s, com 30 segundos de replay. A taxa e a duração determinam o consumo de memória. Em resolução nativa, a imagem segue diretamente do DirectX para o NVENC. Quando o tamanho muda, o redimensionamento usa CPU e a codificação continua na GPU.
+- Em **Selecionar jogo**, escolha o executável em execução, por exemplo **cs2.exe**. Outra opção é escolher **Só o jogo** com **Jogo em foco** e ligar a gravação ou o replay pelo atalho enquanto o jogo estiver em primeiro plano. O som fica vinculado àquele processo e seus filhos. Isso não limita a imagem à janela do jogo. Ao encerrar o processo, a gravação e o replay param. Se nenhum jogo estiver escolhido, o programa pergunta de qual jogo é o som ao ligar a gravação ou o replay, e começa assim que você escolher.
+- Para mudar as opções, primeiro desligue a gravação e o replay. Escolha resolução, quadros por segundo, bitrate e tipo de bitrate na aba **Vídeo**. O padrão inicial é 1080p60 a 12 Mb/s, com 30 segundos de replay. A taxa e a duração determinam o consumo de memória. Em resolução nativa, a imagem segue diretamente do DirectX para o NVENC. Quando o tamanho muda, o redimensionamento usa CPU e a codificação continua na GPU.
 - **Vídeos** abre a pasta de saída, localizada em **Videos** ao lado do executável portátil ou em **Vídeos\Suite Print** na edição instalada. Os arquivos ficam locais, sujeitos à sincronização que você configurar no Windows.
 - O aplicativo não usa as notificações do Windows. Início e fim da gravação, replay, arquivos salvos e falhas aparecem por instantes no canto inferior direito da janela, no máximo dois por vez. Com a janela fechada, o ícone da bandeja mostra um ponto vermelho (gravação) ou verde (replay).
 - **Sons:** o app toca um som curto ao começar e ao terminar a gravação, ao ligar e ao desligar o replay, ao salvar um clipe e quando algo falha. Assim você sabe o que aconteceu mesmo dentro do jogo. Esses sons não entram nos vídeos. O volume segue o do Suite Print no mixer do Windows.

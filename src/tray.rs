@@ -128,6 +128,8 @@ impl Tray {
             menu: 0,
             hwnd: null_mut(),
             face: 0,
+            vidro: false,
+            ctl: CTL,
         })
         .map(|mut ui| {
             // Measuring needs no animation: give the stage back at once.
@@ -322,7 +324,7 @@ impl Ui {
                 _ => CONTROL,
             };
             let face = self.stage.motion.color((Part::Fill, row.id), face, 90.);
-            round_argb(dc, r, self.u(6), face, 0);
+            self.pane(r, 6, face);
             let (ink, text) = match (row.on, row.live) {
                 (_, false) => (FAINT, FAINT),
                 (true, _) => (INK, INK),

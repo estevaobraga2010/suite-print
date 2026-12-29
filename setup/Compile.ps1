@@ -5,7 +5,7 @@ $name=[IO.Path]::GetFileNameWithoutExtension($Out)
 $pack="target\$name.g.resources"
 # WPF finds embedded files only in "<assembly>.g.resources", by lower-case path.
 $writer=New-Object Resources.ResourceWriter("$PWD\$pack")
-foreach($font in 'Inter-SemiBold.ttf','Inter-ExtraBold.ttf'){
+foreach($font in 'Montserrat-SemiBold.ttf','Montserrat-ExtraBold.ttf'){
     $writer.AddResource("fonts/$($font.ToLower())",(New-Object IO.MemoryStream(,[IO.File]::ReadAllBytes("$PWD\assets\fonts\$font"))))
 }
 $writer.Close()

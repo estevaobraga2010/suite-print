@@ -223,6 +223,15 @@ unsafe fn set_tray(hwnd: HWND, op: u32, tip: &str, rec: bool, replay: bool) {
     }
 }
 pub unsafe fn app_icon() -> HICON {
+    // Tests have no resources: the pictures use the icon file itself.
+    #[cfg(test)]
+    {
+        let file = wide(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/SuitePrint.ico"));
+        let i = LoadImageW(null_mut(), file.as_ptr(), IMAGE_ICON, 48, 48, LR_LOADFROMFILE | LR_SHARED);
+        if !i.is_null() {
+            return i;
+        }
+    }
     let i = LoadIconW(GetModuleHandleW(null()), 1usize as _);
     if i.is_null() {
         LoadIconW(null_mut(), IDI_APPLICATION)

@@ -130,7 +130,7 @@ impl Ui {
                     shift: (0., (1. - v) * way as f32),
                     alpha: v,
                 };
-                compose(self.dc, all, &face, &under, pose, self.u(14) + 1);
+                compose(self.dc, all, &face, &under, pose, self.u(TILE_RADIUS) + 1);
             }
         }
         self.stage.motion.forget(|k| {
@@ -146,9 +146,13 @@ impl Ui {
             Topic::Shot => (ACCENT, Icon::Capture),
             Topic::Fail => (REC_INK, Icon::Alert),
         };
-        round_argb(self.dc, r, self.u(14), 0xff00_0000 | TILE, EDGE);
+        if self.vidro {
+            self.glass_at(r, TILE_RADIUS, Glass::Sheet, 1.);
+        } else {
+            round_argb(self.dc, r, self.u(TILE_RADIUS), 0xff00_0000 | TILE, EDGE);
+        }
         let block = R(r.0 + self.u(12), r.1 + self.u(12), self.u(40), self.u(40));
-        self.panel(block, 10, color);
+        self.pane(block, KEY_RADIUS, 0xff00_0000 | color);
         self.icon(block, icon, 22, if color == ACCENT { FG } else { INK });
         let (x, w) = (r.0 + self.u(64), r.2 - self.u(64 + 14));
         if news.detail.is_empty() {

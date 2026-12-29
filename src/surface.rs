@@ -3,6 +3,7 @@ use windows_sys::Win32::{
     Graphics::GdiPlus as gp,
     System::{DataExchange::*, Memory::*},
 };
+pub use crate::text::*;
 pub type P = (i32, i32);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct R(pub i32, pub i32, pub i32, pub i32);
@@ -341,6 +342,175 @@ pub unsafe fn round_f(
     }
     gp::GdipDeleteGraphics(g);
 }
+/// Rounded shape with continuous ("squircle") corners, as a distance field.
+/// Pills and circles keep round arcs.
+struct Soft {
+    centre: (f32, f32),
+    half: (f32, f32),
+    corner: f32,
+    power: f32,
+}
+impl Soft {
+    fn new((x, y, w, h): (f32, f32, f32, f32), radius: f32) -> Self {
+        let half = (w / 2., h / 2.);
+        let short = half.0.min(half.1);
+        let (corner, power) = if radius * 1.25 <= short { (radius * 1.25, 2.6) } else { (radius.min(short), 2.) };
+        Self { centre: (x + half.0, y + half.1), half, corner: corner.max(0.), power }
+    }
+    /// Distance to the outline in pixels, negative inside.
+    #[inline]
+    fn distance(&self, px: f32, py: f32) -> f32 {
+        let x = (px - self.centre.0).abs() - (self.half.0 - self.corner);
+        let y = (py - self.centre.1).abs() - (self.half.1 - self.corner);
+        let out = if x > 0. && y > 0. {
+            (x.powf(self.power) + y.powf(self.power)).powf(1. / self.power)
+        } else {
+            x.max(y)
+        };
+        out - self.corner
+    }
+}
+/// Ordered dither, so soft gradients on near-black do not band.
+pub const DITHER: [u32; 16] = [8, 136, 40, 168, 200, 72, 232, 104, 56, 184, 24, 152, 248, 120, 216, 88];
+/// Everything that changes the pixels of a face or a halo, position aside.
+type Look = [u32; 7];
+/// Blends the premultiplied picture `fill` describes onto `dc` at (x, y). The
+/// picture is kept: most controls look the same from one frame to the next, and
+/// computing them again would not fit the frame.
+unsafe fn stamp(dc: HDC, x: i32, y: i32, w: i32, h: i32, look: Look, fill: impl Fn(i32, i32) -> u32) {
+    /// Pixels in each of the two generations. Transitions leave one-off pictures
+    /// behind: they go away with the old generation, and what is still in use
+    /// moves to the new one instead of being computed again.
+    const ROOM: usize = 3_000_000;
+    type Pictures = std::collections::HashMap<Look, Surface>;
+    type Kept = (Pictures, Pictures, usize);
+    thread_local!(static KEPT: std::cell::RefCell<Kept> = Default::default());
+    if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+        return;
+    }
+    KEPT.with(|kept| {
+        let (pictures, old, used) = &mut *kept.borrow_mut();
+        if !pictures.contains_key(&look) {
+            let size = (w * h) as usize;
+            if *used + size > ROOM || pictures.len() >= 200 {
+                *old = std::mem::take(pictures);
+                *used = 0;
+            }
+            let picture = match old.remove(&look) {
+                Some(s) => s,
+                None => {
+                    let Some(mut new) = Surface::new(w, h) else { return };
+                    for (j, line) in new.pixels().chunks_exact_mut(w as usize).enumerate() {
+                        for (i, p) in line.iter_mut().enumerate() {
+                            *p = fill(i as i32, j as i32);
+                        }
+                    }
+                    new
+                }
+            };
+            *used += size;
+            pictures.insert(look, picture);
+        }
+        let over = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        GdiAlphaBlend(dc, x, y, w, h, pictures[&look].dc, 0, 0, w, h, over);
+    });
+}
+/// Liquid-glass face of a control: `argb` is its colour, lit by one light (cool
+/// from the top right, a faint warm bounce at the bottom left), with a hairline
+/// on the bottom edge that is brightest in the middle. Works for near-black and
+/// for vivid colours; the alpha of `argb` fades the whole thing.
+/// `glass(dc, (x, y, w, h), radius, 0xff00_0000 | TILE)`, all in device pixels.
+pub unsafe fn glass(dc: HDC, r: (f32, f32, f32, f32), radius: f32, argb: u32) {
+    let opacity = (argb >> 24) as f32 / 255.;
+    if r.2 <= 0. || r.3 <= 0. || opacity <= 0. {
+        return;
+    }
+    let base = [argb >> 16 & 255, argb >> 8 & 255, argb & 255].map(|c| c as f32);
+    let top = base[0].max(base[1]).max(base[2]);
+    let low = base[0].min(base[1]).min(base[2]);
+    // 0 for greys, 1 for vivid colours, which take white light to stay pure.
+    let vivid = ((top - low) / 150.).min(1.);
+    let toward = |c: [f32; 3], light: [f32; 3], k: f32| [0, 1, 2].map(|i| c[i] + (light[i] - c[i]) * k);
+    let lamp = |hue: [f32; 3]| toward(hue, [255.; 3], vivid);
+    let stops = [
+        (0., toward(base, lamp([255., 205., 165.]), 0.11 - 0.03 * vivid)),
+        (0.40, base),
+        (0.62, toward(base, [0.; 3], 0.13 - 0.04 * vivid)),
+        (1., toward(base, lamp([165., 180., 235.]), 0.18 - 0.09 * vivid)),
+    ];
+    // The gradient in 8.8 fixed point.
+    let ramp: [[u32; 3]; 128] = std::array::from_fn(|i| {
+        let t = i as f32 / 127.;
+        let n = stops.iter().position(|s| s.0 >= t).unwrap_or(3).max(1);
+        let ((a, from), (b, to)) = (stops[n - 1], stops[n]);
+        let k = (t - a) / (b - a);
+        toward(from, to, k * k * (3. - 2. * k)).map(|c| (c * 256.) as u32)
+    });
+    let shape = Soft::new(r, radius);
+    let (x, y) = (r.0.floor() as i32, r.1.floor() as i32);
+    let (w, h) = ((r.0 + r.2).ceil() as i32 - x, (r.1 + r.3).ceil() as i32 - y);
+    let shine = 0.34 + 0.16 * vivid;
+    // Position within the first pixel, so a part that glides stays smooth.
+    let look = [0, (r.0 - x as f32).to_bits(), (r.1 - y as f32).to_bits(), r.2.to_bits(), r.3.to_bits(), radius.to_bits(), argb];
+    stamp(dc, x, y, w, h, look, |i, j| {
+        let (px, py) = ((x + i) as f32 + 0.5, (y + j) as f32 + 0.5);
+        let d = shape.distance(px, py);
+        let cover = (0.5 - d).clamp(0., 1.);
+        if cover <= 0. {
+            return 0;
+        }
+        let t = (((px - r.0) / r.2 + 1. - (py - r.1) / r.3) * 0.5).clamp(0., 1.);
+        let noise = DITHER[((i & 3) + 4 * (j & 3)) as usize];
+        let mut c = ramp[(t * 127.) as usize].map(|v| ((v + noise) >> 8).min(255));
+        if d > -1.5 {
+            let line = (1. - (d + 0.5).abs()).max(0.);
+            // A thin rim, stronger where the light comes from.
+            let rim = line * (0.035 + 0.09 * t * t);
+            // The reflection under the bottom edge.
+            let down = ((py - (r.1 + r.3 - shape.corner - 1.)) / (shape.corner + 1.)).clamp(0., 1.);
+            let off = (px - shape.centre.0) / shape.half.0;
+            let across = (1. - off * off).max(0.);
+            let glint = line * down * down * across * across * shine;
+            let k = ((rim + glint) * 256.) as u32;
+            c = c.map(|v| v + (((255 - v) * k) >> 8));
+        }
+        let a = (cover * opacity * 255. + 0.5) as u32;
+        let [red, green, blue] = c.map(|v| (v * a + 127) / 255);
+        a << 24 | red << 16 | green << 8 | blue
+    });
+}
+/// Soft coloured light around a control, drawn before it. The alpha of `argb`
+/// is the strength at the edge and `spread` how far it reaches, in pixels.
+/// `halo(dc, (x, y, w, h), radius, 0x6000_0000 | ACCENT, 18.)`
+pub unsafe fn halo(dc: HDC, r: (f32, f32, f32, f32), radius: f32, argb: u32, spread: f32) {
+    let peak = (argb >> 24) as f32;
+    if r.2 <= 0. || r.3 <= 0. || peak <= 0. || spread <= 0. {
+        return;
+    }
+    let shape = Soft::new(r, radius);
+    let (x, y) = ((r.0 - spread).floor() as i32, (r.1 - spread).floor() as i32);
+    let w = (r.0 + r.2 + spread).ceil() as i32 - x;
+    let h = (r.1 + r.3 + spread).ceil() as i32 - y;
+    let (red, green, blue) = (argb >> 16 & 255, argb >> 8 & 255, argb & 255);
+    // A halo is only drawn around whole pixels, and its reach is fixed by the scale.
+    let look = [1, spread.to_bits(), 0, r.2.to_bits(), r.3.to_bits(), radius.to_bits(), argb];
+    stamp(dc, x, y, w, h, look, |i, j| {
+        let d = shape.distance((x + i) as f32 + 0.5, (y + j) as f32 + 0.5);
+        // Deep inside is always covered by the control. Near its edge the light
+        // stays, so nothing opens up when the control sinks.
+        if d < -8. || d >= spread {
+            return 0;
+        }
+        let k = 1. - d.max(0.) / spread;
+        let a = ((peak * k * k * 256.) as u32 + DITHER[((i & 3) + 4 * (j & 3)) as usize]) >> 8;
+        a << 24 | (red * a / 255) << 16 | (green * a / 255) << 8 | blue * a / 255
+    });
+}
 /// An ink without alpha is opaque.
 fn opaque(ink: u32) -> u32 {
     if ink >> 24 == 0 {
@@ -399,67 +569,6 @@ pub unsafe fn replay_icon(dc: HDC, cx: f32, cy: f32, radius: f32, ink: u32, stro
         gp::GdipDeletePen(pen);
     }
     gp::GdipDeleteGraphics(g);
-}
-const INTER: [(&str, i32, &[u8]); 2] = [
-    ("Inter SemiBold", 600, include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
-    ("Inter ExtraBold", 800, include_bytes!("../assets/fonts/Inter-ExtraBold.ttf")),
-];
-/// Makes the embedded Inter weights available to this process only.
-pub unsafe fn load_fonts() {
-    for (_, _, data) in INTER {
-        let count = 0u32;
-        AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, null(), &count);
-    }
-}
-/// Set by the painter: Japanese and Chinese share characters but not fonts.
-pub static JAPANESE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Face(i32, bool, u8);
-impl Face {
-    fn of(size: i32, bold: bool, s: &str) -> Self {
-        // Inter has no Chinese or Japanese glyphs and GDI would fall back to an
-        // old bitmap font, so name the Windows interface fonts explicitly.
-        let script = if s.chars().any(|c| c >= '\u{2e80}') {
-            1 + JAPANESE.load(std::sync::atomic::Ordering::Relaxed) as u8
-        } else {
-            0
-        };
-        Face(size, bold, script)
-    }
-    unsafe fn create(self) -> HFONT {
-        let (mut name, mut weight, _) = INTER[self.1 as usize];
-        if self.2 > 0 {
-            name = ["Microsoft YaHei UI", "Yu Gothic UI"][self.2 as usize - 1];
-            weight = 700;
-        }
-        CreateFontW(
-            -self.0, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(name).as_ptr(),
-        )
-    }
-}
-#[derive(Default)]
-struct Fonts {
-    faces: HashMap<Face, HFONT>,
-    widths: HashMap<(Face, String), i32>,
-}
-// Creating a font per label was the largest cost of a frame. The cached fonts
-// live as long as the process.
-thread_local! {static FONTS: RefCell<Fonts> = RefCell::default();}
-unsafe fn cached(face: Face) -> HFONT {
-    FONTS.with(|f| *f.borrow_mut().faces.entry(face).or_insert_with(|| face.create()))
-}
-/// Draws wrapped text and returns the height it needs.
-pub unsafe fn wrap_label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32) -> i32 {
-    let old = SelectObject(dc, cached(Face::of(size, bold, s)));
-    SetTextColor(dc, bgr(c));
-    SetBkMode(dc, TRANSPARENT as _);
-    let format = DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX;
-    let text = wide(s);
-    let mut need = r.win();
-    DrawTextW(dc, text.as_ptr(), -1, &mut need, format | DT_CALCRECT);
-    DrawTextW(dc, text.as_ptr(), -1, &mut r.win(), format);
-    SelectObject(dc, old);
-    need.bottom - need.top
 }
 /// Outline of a rectangle rotated around its centre.
 pub unsafe fn frame(
@@ -579,55 +688,6 @@ pub unsafe fn glyph(dc: HDC, x: f32, y: f32, size: f32, shapes: &[Shape], ink: u
         gp::GdipDeletePen(pen);
     }
     gp::GdipDeleteGraphics(g);
-}
-pub unsafe fn text_width(dc: HDC, s: &str, size: i32, bold: bool) -> i32 {
-    let face = Face::of(size, bold, s);
-    let key = (face, s.to_string());
-    if let Some(w) = FONTS.with(|f| f.borrow().widths.get(&key).copied()) {
-        return w;
-    }
-    let old = SelectObject(dc, cached(face));
-    let text = wide(s);
-    let mut out: SIZE = zeroed();
-    GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut out);
-    SelectObject(dc, old);
-    FONTS.with(|f| {
-        let widths = &mut f.borrow_mut().widths;
-        // Readouts change all the time; do not collect them forever.
-        if widths.len() > 1000 {
-            widths.clear();
-        }
-        widths.insert(key, out.cx);
-    });
-    out.cx
-}
-pub unsafe fn label(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, center: bool) {
-    label_at(dc, r, s, size, bold, c, if center { DT_CENTER } else { 0 })
-}
-pub unsafe fn label_at(dc: HDC, r: R, s: &str, size: i32, bold: bool, c: u32, align: u32) {
-    let old = SelectObject(dc, cached(Face::of(size, bold, s)));
-    SetTextColor(dc, bgr(c));
-    SetBkMode(dc, TRANSPARENT as _);
-    DrawTextW(
-        dc,
-        wide(s).as_ptr(),
-        -1,
-        &mut r.win(),
-        DT_SINGLELINE
-            | DT_VCENTER
-            | DT_NOPREFIX
-            | DT_END_ELLIPSIS
-            | align,
-    );
-    SelectObject(dc, old);
-}
-/// Text in any installed font, on one line.
-pub unsafe fn sample(dc: HDC, r: R, s: &str, font: HFONT, c: u32, format: u32) {
-    let old = SelectObject(dc, font);
-    SetTextColor(dc, bgr(c));
-    SetBkMode(dc, TRANSPARENT as _);
-    DrawTextW(dc, wide(s).as_ptr(), -1, &mut r.win(), DT_NOPREFIX | format);
-    SelectObject(dc, old);
 }
 /// Line of the brush, as a curve through the points.
 pub unsafe fn brush(dc: HDC, points: &[(f32, f32)], ink: u32, width: f32, style: usize) {

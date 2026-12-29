@@ -1,6 +1,6 @@
 use super::*;
 use draw::*;
-use sprite::Image;
+use sprite::{Image, Spot};
 use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -85,15 +85,13 @@ impl Mark {
             Tool::Text => {
                 let f = CreateFontIndirectW(&self.font);
                 let old = SelectObject(dc, f);
-                SetTextColor(dc, bgr(self.ink));
-                SetBkMode(dc, TRANSPARENT as _);
                 let text = wide(&self.caption);
                 let mut rc = R(a.0, a.1, 0, 0).win();
                 DrawTextW(dc, text.as_ptr(), -1, &mut rc, DT_CALCRECT | DT_NOPREFIX);
                 self.bounds = text_box(&self.caption, &self.font, a, rect(rc));
-                DrawTextW(dc, text.as_ptr(), -1, &mut rc, DT_NOPREFIX | DT_NOCLIP);
                 SelectObject(dc, old);
                 DeleteObject(f);
+                caption(dc, rect(rc), &self.caption, &self.font, self.ink);
             }
         }
     }
@@ -167,9 +165,7 @@ unsafe fn ink_box(caption: &str, font: &LOGFONTW, w: i32, h: i32) -> Option<R> {
     // Slanted letters may leave the box that Windows measures.
     let room = font.lfHeight.abs() / 2 + 4;
     let mut s = Surface::new(w + room * 2, h + room * 2)?;
-    let f = CreateFontIndirectW(font);
-    sample(s.dc, R(room, room, w, h), caption, f, 0xffffff, DT_NOCLIP);
-    DeleteObject(f);
+    crate::text::caption(s.dc, R(room, room, w, h), caption, font, 0xffffff);
     let width = s.w as usize;
     let (mut left, mut right, mut top, mut low) = (i32::MAX, -1, i32::MAX, -1);
     for (y, line) in s.pixels().chunks_exact(width).enumerate() {
@@ -203,8 +199,14 @@ pub struct Doc {
     pub drag: Option<(P, Mark, DragKind)>,
     /// The current drag has already changed something.
     pub text_moved: bool,
+    /// Zoom asked for, and the one on screen on its way there.
     pub zoom: f64,
-    pub pan: P,
+    pub shown: f64,
+    speed: f64,
+    /// Last step of a zoom that is still moving.
+    tick: Option<std::time::Instant>,
+    /// From the centre, in pixels of the full view.
+    pub pan: (f64, f64),
     /// Changes whenever `composed` does. Never repeats, not even across documents.
     pub rev: usize,
     /// Set while everything except the selected picture stays the same, so the
@@ -232,6 +234,10 @@ pub struct Doc {
     pub focus: Option<draw::Focus>,
     /// The size slider is held, and whether it has changed what is selected.
     pub sizing: Option<bool>,
+    /// The drawing last resized with the wheel, and when: notches close together are one step.
+    pub wheel: Option<(usize, std::time::Instant)>,
+    /// `dirty` before the last stroke, so a click that leaves nothing can undo it.
+    was_dirty: bool,
     /// Last style used by each tool that has one.
     styles: [usize; 3],
 }
@@ -265,7 +271,10 @@ impl Doc {
             drag: None,
             text_moved: false,
             zoom: 1.,
-            pan: (0, 0),
+            shown: 1.,
+            speed: 0.,
+            tick: None,
+            pan: (0., 0.),
             rev: next_rev(),
             float: None,
             reach: 5.0,
@@ -280,59 +289,94 @@ impl Doc {
             joining: None,
             focus: None,
             sizing: None,
+            wheel: None,
+            was_dirty: false,
             styles: [0; 3],
         })
     }
+    /// Where the picture is on the screen now, also halfway through a zoom.
     pub fn view(&self, area: R) -> R {
-        self.place(area, self.zoom, self.pan)
+        let s = self.spot(area);
+        let (w, h) = ((s.w.round() as i32).max(1), (s.h.round() as i32).max(1));
+        let off = self.offset(area);
+        R(area.0 + (area.2 - w) / 2 + off.0, area.1 + (area.3 - h) / 2 + off.1, w, h)
     }
-    fn place(&self, area: R, zoom: f64, pan: P) -> R {
+    /// The same without rounding, for a zoom that glides between pixels.
+    pub fn spot(&self, area: R) -> Spot {
         let scale = (area.2 as f64 / self.base.w as f64)
             .min(area.3 as f64 / self.base.h as f64)
             .min(1.)
-            * zoom;
-        let (w, h) = (
-            ((self.base.w as f64 * scale).round() as i32).max(1),
-            ((self.base.h as f64 * scale).round() as i32).max(1),
-        );
-        // It may go anywhere, as long as a piece stays in sight.
-        let limit = |size: i32, room: i32| ((size + room) / 2 - 80.min(size).min(room)).max(0);
-        let (mx, my) = (limit(w, area.2), limit(h, area.3));
-        R(
-            area.0 + (area.2 - w) / 2 + pan.0.clamp(-mx, mx),
-            area.1 + (area.3 - h) / 2 + pan.1.clamp(-my, my),
-            w,
-            h,
-        )
-    }
-    /// Moves the view, forgetting what goes beyond its limits.
-    pub fn pan_to(&mut self, area: R, pan: P) {
-        let (v, mid) = (self.place(area, self.zoom, pan), self.place(area, self.zoom, (0, 0)));
-        self.pan = (v.0 - mid.0, v.1 - mid.1);
-    }
-    /// One zoom step that keeps whatever is under `p` where it is.
-    pub fn zoom_at(&mut self, p: P, area: R, closer: bool) {
-        let mut zoom = if closer { self.zoom * 1.25 } else { self.zoom / 1.25 };
-        if !(0.25..=8.).contains(&zoom) {
-            return;
+            * self.shown;
+        let (x, y) = self.limited(area, scale);
+        Spot {
+            cx: (area.0 as f64 + area.2 as f64 / 2. + x) as f32,
+            cy: (area.1 as f64 + area.3 as f64 / 2. + y) as f32,
+            w: (self.base.w as f64 * scale) as f32,
+            h: (self.base.h as f64 * scale) as f32,
+            angle: 0.,
         }
-        if (zoom - 1.).abs() < 1e-6 {
+    }
+    /// How far from the centre it is, in screen pixels. A picture that fits never
+    /// leaves the centre; a larger one moves only as far as its own edges.
+    fn limited(&self, area: R, scale: f64) -> (f64, f64) {
+        let most = |size: i32, room: i32| ((size as f64 * scale - room as f64) / 2.).max(0.);
+        let (mx, my) = (most(self.base.w, area.2), most(self.base.h, area.3));
+        ((self.pan.0 * self.shown).clamp(-mx, mx), (self.pan.1 * self.shown).clamp(-my, my))
+    }
+    pub fn offset(&self, area: R) -> P {
+        let fit = (area.2 as f64 / self.base.w as f64).min(area.3 as f64 / self.base.h as f64).min(1.);
+        let (x, y) = self.limited(area, fit * self.shown);
+        (x.round() as i32, y.round() as i32)
+    }
+    /// Moves the view to `off` pixels from the centre, forgetting what goes
+    /// beyond the limits.
+    pub fn pan_to(&mut self, area: R, off: P) {
+        self.pan = (off.0 as f64 / self.shown, off.1 as f64 / self.shown);
+        let off = self.offset(area);
+        self.pan = (off.0 as f64 / self.shown, off.1 as f64 / self.shown);
+    }
+    /// Asks for a zoom of so many notches of the wheel, always from the centre.
+    pub fn zoom_by(&mut self, notches: f64) {
+        let old = self.zoom;
+        let mut zoom = (old * 1.25f64.powf(notches)).clamp(0.25, 8.);
+        // The full view is a stop on the way, in both directions.
+        if (zoom - 1.).abs() < 1e-6 || (old - 1.) * (zoom - 1.) < 0. && (old - 1.).abs() > 1e-6 {
             zoom = 1.;
         }
-        let (old, mid) = (self.view(area), self.place(area, zoom, (0, 0)));
-        let to = |p: i32, from: i32, size: i32, next: i32| {
-            (p as f64 - (p - from) as f64 * next as f64 / size as f64).round() as i32
-        };
-        let mut pan = (
-            to(p.0, old.0, old.2, mid.2) - mid.0,
-            to(p.1, old.1, old.3, mid.3) - mid.1,
-        );
-        // Whole pixels add up to a small drift; the full view is exactly centred.
-        if zoom == 1. && pan.0.abs() <= 3 && pan.1.abs() <= 3 {
-            pan = (0, 0);
-        }
+        self.zoom_to(zoom);
+    }
+    pub fn zoom_to(&mut self, zoom: f64) {
         self.zoom = zoom;
-        self.pan_to(area, pan);
+        if self.tick.is_none() && self.shown != zoom {
+            self.tick = Some(std::time::Instant::now());
+        }
+    }
+    pub fn gliding(&self) -> bool {
+        self.tick.is_some()
+    }
+    /// Takes the zoom on screen closer to the one asked for: a spring without
+    /// bounce, on the logarithm, so that growing and shrinking feel the same. It
+    /// keeps its speed when another notch arrives. True while it moves.
+    pub fn glide(&mut self, area: R, now: std::time::Instant, still: bool) -> bool {
+        const PULL: f64 = 20.;
+        let Some(last) = self.tick else { return false };
+        // A late frame slows the zoom down instead of making it jump.
+        let dt = now.saturating_duration_since(last).as_secs_f64().min(0.034);
+        let d = (self.shown / self.zoom).ln();
+        let push = self.speed + PULL * d;
+        let decay = (-PULL * dt).exp();
+        let left = (d + push * dt) * decay;
+        self.speed = (self.speed - PULL * push * dt) * decay;
+        if still || left.abs() < 5e-4 && self.speed.abs() < 0.02 {
+            (self.shown, self.speed, self.tick) = (self.zoom, 0., None);
+        } else {
+            (self.shown, self.tick) = (self.zoom * left.exp(), Some(now));
+        }
+        // What the smaller size took from the view does not come back later.
+        let scale = self.spot(area).w as f64 / self.base.w as f64;
+        let off = self.limited(area, scale);
+        self.pan = (off.0 / self.shown, off.1 / self.shown);
+        self.gliding()
     }
     pub fn pixel(&self, p: P, v: R) -> P {
         let x = ((p.0 - v.0) as i64 * self.base.w as i64 / v.2 as i64) as i32;
@@ -394,6 +438,8 @@ impl Doc {
         !if redo { &self.redo } else { &self.undo }.is_empty()
     }
     pub fn checkpoint(&mut self) {
+        // Anything else in between ends the run of wheel notches.
+        self.wheel = None;
         if self.undo.len() >= 60 {
             self.undo.remove(0);
         }
@@ -413,6 +459,8 @@ impl Doc {
             dst.push(std::mem::replace(&mut self.layers, items));
             self.deselect();
             self.drag = None;
+            self.text_moved = false;
+            self.wheel = None;
             self.dirty = true;
             self.render();
         }
@@ -643,6 +691,7 @@ impl Doc {
             mark.strokes = vec![Stroke { points: self.raw.clone(), ink, width, style }];
         }
         mark.fit();
+        self.was_dirty = self.dirty;
         self.checkpoint();
         self.pull = None;
         self.drag = Some((p, mark.clone(), DragKind::Draw));
@@ -700,8 +749,11 @@ impl Doc {
                     if dx == 0 && dy == 0 && !self.text_moved {
                         return;
                     }
-                    mark.bounds.0 = (orig.bounds.0 + dx).clamp(-orig.bounds.2 + 12, self.base.w - 12);
-                    mark.bounds.1 = (orig.bounds.1 + dy).clamp(-orig.bounds.3 + 12, self.base.h - 12);
+                    // `max` keeps a tiny capture from making clamp's bounds cross.
+                    let (lo, hi) = (-orig.bounds.2 + 12, self.base.w - 12);
+                    mark.bounds.0 = (orig.bounds.0 + dx).clamp(lo, hi.max(lo));
+                    let (lo, hi) = (-orig.bounds.3 + 12, self.base.h - 12);
+                    mark.bounds.1 = (orig.bounds.1 + dy).clamp(lo, hi.max(lo));
                     let to = self.center(mark.bounds);
                     if mark.tool == Tool::Image {
                         mark.bounds = to;
@@ -731,9 +783,9 @@ impl Doc {
                         return;
                     }
                     let nw = ((orig.bounds.2 as f32 * ratio).round() as i32)
-                        .clamp(16, self.base.w * 4);
+                        .clamp(16, (self.base.w * 4).max(16));
                     let nh = ((orig.bounds.3 as f32 * ratio).round() as i32)
-                        .clamp(16, self.base.h * 4);
+                        .clamp(16, (self.base.h * 4).max(16));
                     mark.bounds = R(
                         (cx - nw as f32 / 2.0).round() as i32,
                         (cy - nh as f32 / 2.0).round() as i32,
@@ -789,6 +841,17 @@ impl Doc {
             return;
         }
         if kind == Some(DragKind::Draw) {
+            // A click that did not move leaves an invisible arrow or box: take it back.
+            let empty = matches!(self.tool, Tool::Arrow | Tool::Box)
+                && self.layers.last().is_some_and(|m| {
+                    let (a, b) = (m.points[0], *m.points.last().unwrap());
+                    ((a.0 - b.0) as f32).hypot((a.1 - b.1) as f32) < 3.
+                });
+            if empty {
+                self.layers.pop();
+                self.undo.pop();
+                self.dirty = self.was_dirty;
+            }
             if self.tool == Tool::Pen {
                 self.join();
             }

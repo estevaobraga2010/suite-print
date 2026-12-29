@@ -2,6 +2,11 @@ use super::*;
 
 pub const EDIT_KEY: usize = 140;
 pub const EDIT_LAST: usize = EDIT_KEY + 2;
+/// The shortcut buttons of the tabs: the three of video, then capture.
+pub const ROW_KEY: usize = 160;
+pub const ROW_LAST: usize = ROW_KEY + CAPTURE;
+/// Index of the capture shortcut in the editor, after the three of video.
+pub const CAPTURE: usize = 3;
 pub const KEY_CTRL: usize = 150;
 pub const KEY_ALT: usize = 151;
 pub const KEY_SHIFT: usize = 152;
@@ -210,7 +215,38 @@ impl VideoKeys {
         Ok(())
     }
 }
+/// Factory shortcut of the capture, as `Prefs::load` has it.
+const CAPTURE_KEY: Binding = Binding { mods: 6, key: 83 };
 impl App {
+    pub fn begin_key(&mut self, index: usize) {
+        if index == CAPTURE {
+            let binding = Binding { mods: self.cfg.mods, key: self.cfg.key };
+            self.studio.hot.draft = Some(Draft { index, binding, error: String::new() });
+        } else {
+            self.studio.hot.begin(index);
+        }
+    }
+    /// Same checks and messages as ever, in `apply`; a refusal stays in the sheet.
+    unsafe fn save_capture(&mut self, b: Binding) {
+        (self.mods, self.key) = (b.mods, b.key);
+        self.apply(true);
+        // In use but not written to disk: the status says so.
+        let active = self.hot != 0 && (self.cfg.mods, self.cfg.key) == (b.mods, b.key);
+        if !self.error || active {
+            self.studio.hot.draft = None;
+            if !self.error {
+                self.done(ROW_KEY + CAPTURE);
+            }
+            return;
+        }
+        let why = self.status.clone();
+        (self.mods, self.key) = (self.cfg.mods, self.cfg.key);
+        self.apply(false);
+        if let Some(d) = self.studio.hot.draft.as_mut() {
+            d.error = why;
+        }
+        self.stage.motion.kick((Part::Shake, KEY_SAVE), 380.);
+    }
     pub unsafe fn edit_key(&mut self, id: usize, _p: P) {
         let Some(d) = self.studio.hot.draft.as_mut() else {
             return;
@@ -221,18 +257,26 @@ impl App {
             KEY_ALT => d.binding.mods ^= MOD_ALT,
             KEY_SHIFT => d.binding.mods ^= MOD_SHIFT,
             KEY_MENU => {
+                // Capture takes letters, function keys and PrtSc only.
+                let digits = if d.index == CAPTURE { 0..0 } else { 48..58 };
+                let pad = if d.index == CAPTURE { 0..0 } else { 96..106 };
                 let items: Vec<_> = keys()
                     .into_iter()
-                    .chain(48..=57)
-                    .chain(96..=105)
+                    .chain(digits)
+                    .chain(pad)
                     .map(|k| (k as usize, key_name(k)))
                     .collect();
                 let active = d.binding.key as usize;
                 self.open_popup(KEY_MENU, items, active);
                 return;
             }
+            KEY_DEFAULT if d.index == CAPTURE => d.binding = CAPTURE_KEY,
             KEY_DEFAULT => d.binding = Binding::default_for(d.index),
             KEY_CANCEL => self.studio.hot.draft = None,
+            KEY_SAVE if d.index == CAPTURE => {
+                let b = d.binding;
+                self.save_capture(b);
+            }
             KEY_SAVE => {
                 let (index, b) = (d.index, d.binding);
                 match self.studio.hot.save(self.hwnd, &self.cfg, index, b) {
@@ -289,12 +333,17 @@ impl App {
                 key: w as u32,
             }
         };
-        if matches!(b.key,44|48..=57|65..=90|96..=105|112..=135) {
+        let capture = d.index == CAPTURE;
+        if keys().contains(&b.key) || !capture && matches!(b.key, 48..=57 | 96..=105) {
             d.binding = b;
             d.error.clear();
             self.stage.motion.kick((Part::Cap, 0), 260.);
         } else {
-            d.error = names(8, self.cfg.lang).into();
+            d.error = if capture {
+                ui::word(19, self.cfg.lang).into()
+            } else {
+                names(8, self.cfg.lang).into()
+            };
         }
         self.redraw();
     }

@@ -13,15 +13,16 @@ using System.Windows.Shapes;
 // Same palette as src/ui.rs and same curves as src/motion.rs.
 static class Look
 {
-    internal static readonly Color Panel=C(0x131316), Tile=C(0x1d1d22), Control=C(0x2a2a30), Hover=C(0x3b3b44),
-        Line=C(0x26262b), White=C(0xffffff), Soft=C(0xd6d6dc), Muted=C(0x9c9ca6), Faint=C(0x5e5e68), Black=C(0),
-        Accent=C(0x2b65ff), AccentHover=C(0x4a7dff), Red=C(0xff2d46), RedHover=C(0xff5a6e), Green=C(0x00e676), Amber=C(0xffc21a);
+    // Row is a part raised from Panel; Well is a recess in it.
+    internal static readonly Color Panel=C(0x19191d), Row=C(0x222228), Well=C(0x0f0f12), Control=C(0x2a2a30), Hover=C(0x3b3b44),
+        Line=C(0x2b2b31), White=C(0xffffff), Soft=C(0xd6d6dc), Muted=C(0x9c9ca6), Faint=C(0x5e5e68), Black=C(0),
+        Accent=C(0x2b65ff), Red=C(0xff2d46), Green=C(0x00e676), Amber=C(0xffc21a);
     internal static Color C(int rgb) { return Color.FromRgb((byte)(rgb>>16),(byte)(rgb>>8),(byte)rgb); }
     internal static SolidColorBrush B(Color c) { return new SolidColorBrush(c); }
     internal static FontFamily Font(int language)
     {
         string more=language==3?"Microsoft YaHei UI":language==4?"Yu Gothic UI":"Segoe UI";
-        return new FontFamily(new Uri("pack://application:,,,/"),"./fonts/#Inter, "+more);
+        return new FontFamily(new Uri("pack://application:,,,/"),"./fonts/#Montserrat, "+more);
     }
     const string Ns=" xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' ";
     internal static object Xaml(string text)
@@ -31,12 +32,82 @@ static class Look
     }
     // Controls keep their keyboard and accessibility behaviour; only the looks are ours.
     internal static ControlTemplate Bare(string type) { return (ControlTemplate)Xaml("<ControlTemplate TargetType='"+type+"'><ContentPresenter/></ControlTemplate>"); }
-    internal static readonly Style Focus=(Style)Xaml("<Style><Setter Property='Control.Template'><Setter.Value><ControlTemplate>"
-        +"<Rectangle Margin='-3' RadiusX='13' RadiusY='13' Stroke='#4A7DFF' StrokeThickness='2'/></ControlTemplate></Setter.Value></Setter></Style>");
+    internal static readonly Style Focus=Ring(11), RowFocus=Ring(13);
+    static Style Ring(int radius)
+    {
+        return (Style)Xaml("<Style><Setter Property='Control.Template'><Setter.Value><ControlTemplate><Rectangle Margin='-3' RadiusX='"+radius+"' RadiusY='"+radius
+            +"' Stroke='#4A7DFF' StrokeThickness='2'/></ControlTemplate></Setter.Value></Setter></Style>");
+    }
     internal static TextBlock Text(double size,Color color,bool bold)
     {
         return new TextBlock { FontSize=size, Foreground=B(color), FontWeight=bold?FontWeights.ExtraBold:FontWeights.SemiBold,
             TextWrapping=TextWrapping.Wrap, VerticalAlignment=VerticalAlignment.Center };
+    }
+}
+
+// The glass of src/vidro.rs: sheets with a hairline on the bottom edge, raised
+// controls, recesses, and buttons filled with one colour. Nothing shines outwards.
+enum Face { Sheet, Raised, Well, Fill }
+class Glass : Grid
+{
+    const double Sin=.5299, Cos=.8480; // 32 degrees
+    static readonly double[][] At={ new[]{0,.32,.66,1}, new[]{0,.45,.45,1}, new[]{0,.5,.5,1}, new[]{0,.5,.5,1} };
+    static readonly Color[][] Tones={
+        new[]{Look.C(0x201e1d),Look.C(0x141316),Look.C(0x141418),Look.C(0x212229)},
+        new[]{Look.C(0x26262b),Look.C(0x26262b),Look.C(0x26262b),Look.C(0x26262b)},
+        new[]{Look.C(0x08080a),Look.C(0x08080a),Look.C(0x08080a),Look.C(0x08080a)} };
+    readonly double radius;
+    readonly LinearGradientBrush face=new LinearGradientBrush { MappingMode=BrushMappingMode.Absolute };
+    readonly SolidColorBrush top=Look.B(White(0)), rim=Look.B(White(0)), over=Look.B(White(0));
+    readonly double lip;
+    internal Glass(Face kind,Color tone,double radius,UIElement child)
+    {
+        this.radius=radius;
+        lip=kind==Face.Sheet?.345:kind==Face.Well?.1:0;
+        for(int i=0;i<4;i++) face.GradientStops.Add(new GradientStop());
+        Paint(kind,tone,0);
+        if(child!=null) Children.Add(child);
+    }
+    static Color White(double alpha) { return Color.FromArgb((byte)(alpha*255+.5),255,255,255); }
+    static Color[] Shades(Color c)
+    {
+        return new[]{c,c,c,c};
+    }
+    /// What it is made of, now; a control changes from one to another.
+    internal void Paint(Face kind,Color tone,int ms)
+    {
+        Color[] to=kind==Face.Fill?Shades(tone):Tones[(int)kind];
+        for(int i=0;i<4;i++)
+        {
+            var stop=face.GradientStops[i];
+            stop.Offset=At[(int)kind][i];
+            if(ms==0) stop.Color=to[i]; else Move.Tint(stop,to[i],ms);
+        }
+        double[] lit=kind==Face.Sheet?new[]{.07,.043}:kind==Face.Raised?new[]{.047,.043}:new[]{0.0,0};
+        if(ms==0) { top.Color=White(lit[0]); rim.Color=White(lit[1]); }
+        else { Move.Tint(top,White(lit[0]),ms); Move.Tint(rim,White(lit[1]),ms); }
+    }
+    /// A little more light while the mouse is over it.
+    internal void Warm(bool on) { Move.Tint(over,White(on?.09:0),on?120:160); }
+    protected override void OnRenderSizeChanged(SizeChangedInfo info)
+    {
+        base.OnRenderSizeChanged(info);
+        double w=info.NewSize.Width, h=info.NewSize.Height, half=(w*Sin+h*Cos)/2;
+        face.StartPoint=new Point(w/2-Sin*half,h/2+Cos*half);
+        face.EndPoint=new Point(w/2+Sin*half,h/2-Cos*half);
+    }
+    protected override void OnRender(DrawingContext dc)
+    {
+        double w=ActualWidth, h=ActualHeight;
+        if(w<2 || h<2) return;
+        double r=Math.Min(radius,Math.Min(w,h)/2);
+        dc.DrawRoundedRectangle(face,null,new Rect(0,0,w,h),r,r);
+        dc.DrawRoundedRectangle(over,null,new Rect(0,0,w,h),r,r);
+        dc.DrawRoundedRectangle(null,new Pen(rim,1),new Rect(.5,.5,w-1,h-1),r-.5,r-.5);
+        var edge=new CombinedGeometry(GeometryCombineMode.Exclude,new RectangleGeometry(new Rect(0,0,w,h),r,r),new RectangleGeometry(new Rect(0,1,w,h),r,r));
+        dc.DrawGeometry(top,null,edge);
+        if(lip>0) dc.DrawRectangle(new LinearGradientBrush(new GradientStopCollection {
+            new GradientStop(White(0),0), new GradientStop(White(lip),.5), new GradientStop(White(0),1) },0),null,new Rect(w*.08,h-1,w*.84,1));
     }
 }
 
@@ -97,6 +168,10 @@ static class Move
     {
         Start(brush,SolidColorBrush.ColorProperty,to,new ColorAnimation(to,TimeSpan.FromMilliseconds(ms)) { EasingFunction=new Bezier(Curve.Ease) },0,null);
     }
+    internal static void Tint(GradientStop stop,Color to,int ms)
+    {
+        Start(stop,GradientStop.ColorProperty,to,new ColorAnimation(to,TimeSpan.FromMilliseconds(ms)) { EasingFunction=new Bezier(Curve.Ease) },0,null);
+    }
     /// The app's "not possible": a short, fading shake.
     internal static void Shake(TranslateTransform t)
     {
@@ -139,31 +214,31 @@ class Sink
 class Push : Button
 {
     internal readonly TextBlock Words=Look.Text(15,Look.White,false);
-    readonly SolidColorBrush fill, ink;
-    Color rest, over;
+    readonly SolidColorBrush ink;
+    readonly Glass face;
     internal readonly TranslateTransform Slip=new TranslateTransform();
-    internal Push(Color rest,Color over)
+    internal Push(Color tone)
     {
-        this.rest=rest; this.over=over;
-        fill=Look.B(rest);
         ink=(SolidColorBrush)Words.Foreground;
         Template=Look.Bare("Button");
-        FocusVisualStyle=Look.Focus;
+        FocusVisualStyle=Look.RowFocus;
         Cursor=Cursors.Hand;
-        Height=44;
+        Height=46;
         RenderTransform=Slip;
         Words.TextWrapping=TextWrapping.NoWrap;
         Words.HorizontalAlignment=HorizontalAlignment.Center;
-        var face=new Border { CornerRadius=new CornerRadius(10), Background=fill, Padding=new Thickness(22,0,22,0), Child=Words };
+        Words.Margin=new Thickness(22,0,22,0);
+        face=new Glass(Made(tone),tone,10,Words);
         Content=face;
         new Sink(this,face,.97);
-        MouseEnter+=delegate { Move.Tint(fill,this.over,120); };
-        MouseLeave+=delegate { Move.Tint(fill,this.rest); };
+        MouseEnter+=delegate { face.Warm(true); };
+        MouseLeave+=delegate { face.Warm(false); };
     }
-    internal void Paint(Color rest,Color over,Color text)
+    /// Grey buttons are raised glass; the others are filled with their colour.
+    static Face Made(Color tone) { return tone==Look.Control?Face.Raised:Face.Fill; }
+    internal void Paint(Color tone,Color text)
     {
-        this.rest=rest; this.over=over;
-        Move.Tint(fill,IsMouseOver?over:rest,220);
+        face.Paint(Made(tone),tone,220);
         Move.Tint(ink,text,220);
     }
     internal void Say(string text) { AutomationProperties.SetName(this,text); Move.Words(Words,text); }
@@ -181,7 +256,7 @@ class Corner : Button
         AutomationProperties.SetName(this,name);
         System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(this,true);
         SolidColorBrush fill=Look.B(Look.Black), ink=Look.B(Look.Muted);
-        Content=new Border { Background=fill, Child=new Path { Data=Geometry.Parse(shape), Stroke=ink, StrokeThickness=1.6,
+        Content=new Border { Background=fill, CornerRadius=new CornerRadius(7), Child=new Path { Data=Geometry.Parse(shape), Stroke=ink, StrokeThickness=1.6,
             StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round, Width=12, Height=12,
             HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center } };
         MouseEnter+=delegate { Move.Tint(fill,danger?Look.Red:Look.Control,100); Move.Tint(ink,danger?Look.Black:Look.White,100); };
@@ -197,19 +272,19 @@ class Toggle : CheckBox
     internal Toggle(bool tick)
     {
         Template=Look.Bare("CheckBox");
-        FocusVisualStyle=Look.Focus;
+        FocusVisualStyle=tick?Look.Focus:Look.RowFocus;
         Cursor=Cursors.Hand;
         RenderTransform=Slip;
-        SolidColorBrush row=Look.B(Look.Tile), track=Look.B(Look.Hover);
         var dock=new DockPanel();
         FrameworkElement mark;
+        Glass pane;
         Action<bool> show;
         if(tick)
         {
             var line=new Path { Data=Geometry.Parse("M5.5,12.5 L10,17 L18.5,7.5"), Stroke=Brushes.White, StrokeThickness=2.8,
                 StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round, StrokeLineJoin=PenLineJoin.Round,
                 StrokeDashArray=new DoubleCollection(new[]{7.0,7}), StrokeDashOffset=7, Opacity=0 };
-            mark=new Border { Width=24, Height=24, CornerRadius=new CornerRadius(7), Background=track, Child=line, Margin=new Thickness(0,0,14,0) };
+            mark=pane=new Glass(Face.Fill,Look.Hover,7,line) { Width=24, Height=24, Margin=new Thickness(0,0,14,0) };
             DockPanel.SetDock(mark,Dock.Left);
             show=delegate(bool on) {
                 Move.To(line,UIElement.OpacityProperty,on?1:0,on?60:120,Curve.Out);
@@ -219,26 +294,27 @@ class Toggle : CheckBox
         else
         {
             var at=new TranslateTransform();
-            var knob=new Ellipse { Width=22, Height=22, Fill=Brushes.White, HorizontalAlignment=HorizontalAlignment.Left, Margin=new Thickness(3,0,0,0), RenderTransform=at };
-            mark=new Border { Width=50, Height=28, CornerRadius=new CornerRadius(14), Background=track, Child=knob, Margin=new Thickness(14,0,0,0) };
+            var knob=new Border { Width=22, Height=22, CornerRadius=new CornerRadius(9), Background=Brushes.White, HorizontalAlignment=HorizontalAlignment.Left, Margin=new Thickness(3,0,0,0), RenderTransform=at };
+            mark=pane=new Glass(Face.Fill,Look.Hover,11,knob) { Width=50, Height=28, Margin=new Thickness(14,0,0,0) };
             DockPanel.SetDock(mark,Dock.Right);
             show=delegate(bool on) { Move.To(at,TranslateTransform.XProperty,on?22:0,200,Curve.Out); };
         }
         mark.VerticalAlignment=VerticalAlignment.Center;
         dock.Children.Add(mark);
         dock.Children.Add(Words);
-        var face=new Border { CornerRadius=new CornerRadius(12), Background=row, Padding=new Thickness(16,0,16,0), MinHeight=54, Child=dock };
+        dock.Margin=new Thickness(16,0,16,0);
+        var face=new Glass(Face.Raised,Look.Row,10,dock) { MinHeight=54 };
         Content=face;
         new Sink(this,face,.985);
         RoutedEventHandler change=delegate {
             bool on=IsChecked==true;
-            Move.Tint(track,on?Look.Accent:Look.Hover);
+            pane.Paint(Face.Fill,on?Look.Accent:Look.Hover,160);
             show(on);
         };
         Checked+=change;
         Unchecked+=change;
-        MouseEnter+=delegate { Move.Tint(row,Look.Control,120); };
-        MouseLeave+=delegate { Move.Tint(row,Look.Tile); };
+        MouseEnter+=delegate { face.Warm(true); };
+        MouseLeave+=delegate { face.Warm(false); };
     }
     internal void Say(string text) { AutomationProperties.SetName(this,text); Move.Words(Words,text); }
 }
@@ -246,15 +322,17 @@ class Toggle : CheckBox
 // One of a few choices; the blue bar slides to the chosen one.
 class Choices : Grid
 {
-    const double Row=52;
+    const double Step=50;
     internal event Action<int> Chosen;
     readonly TranslateTransform at=new TranslateTransform();
     readonly List<RadioButton> rows=new List<RadioButton>();
     internal Choices(string[] names,int chosen)
     {
-        at.Y=chosen*Row;
-        Children.Add(new Border { Height=Row, CornerRadius=new CornerRadius(10), Background=Look.B(Look.Accent), VerticalAlignment=VerticalAlignment.Top, RenderTransform=at });
-        var list=new StackPanel();
+        at.Y=chosen*Step;
+        // A recess with the chosen one raised in it, like the choices of the app.
+        Children.Add(new Glass(Face.Well,Look.Well,12,null));
+        Children.Add(new Glass(Face.Fill,Look.Accent,8,null) { Height=Step, Margin=new Thickness(4), VerticalAlignment=VerticalAlignment.Top, RenderTransform=at });
+        var list=new StackPanel { Margin=new Thickness(4) };
         Children.Add(list);
         KeyboardNavigation.SetDirectionalNavigation(list,KeyboardNavigationMode.Cycle);
         KeyboardNavigation.SetTabNavigation(list,KeyboardNavigationMode.Once);
@@ -267,7 +345,7 @@ class Choices : Grid
             words.Text=names[i];
             var ink=(SolidColorBrush)words.Foreground;
             var glow=Look.B(Color.FromArgb(0,255,255,255));
-            var face=new Border { Height=Row, CornerRadius=new CornerRadius(10), Background=glow, Padding=new Thickness(16,0,16,0), Child=words };
+            var face=new Border { Height=Step, CornerRadius=new CornerRadius(8), Background=glow, Padding=new Thickness(16,0,16,0), Child=words };
             var row=new RadioButton { Template=Look.Bare("RadioButton"), FocusVisualStyle=Look.Focus, Cursor=Cursors.Hand, Content=face, IsChecked=i==chosen };
             AutomationProperties.SetName(row,names[i]);
             new Sink(row,face,.985);
@@ -278,7 +356,7 @@ class Choices : Grid
             row.Checked+=delegate {
                 Move.Tint(ink,Look.White);
                 Move.Tint(glow,Color.FromArgb(0,255,255,255));
-                Move.To(at,TranslateTransform.YProperty,index*Row,220,Curve.Out);
+                Move.To(at,TranslateTransform.YProperty,index*Step,220,Curve.Out);
                 if(Chosen!=null) Chosen(index);
             };
             rows.Add(row);

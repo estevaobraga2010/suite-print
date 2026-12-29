@@ -1,7 +1,7 @@
 use super::*;
 use chime::Cue;
 use record::{Action, Config, Event, Job};
-use std::time::Instant;
+use std::{cell::RefCell, sync::mpsc::Sender, time::Instant};
 pub const REC: usize = 101;
 pub const REPLAY: usize = 102;
 pub const CLIP: usize = 103;
@@ -17,9 +17,38 @@ pub const MORE: usize = 112;
 pub const RC: usize = 114;
 pub const MIC: usize = 115;
 pub const MICS: usize = 116;
+/// Answers to "which game?": pick one, take every sound, or not now.
+pub const ASK_GAME: usize = 180;
+pub const ASK_ALL: usize = 181;
+pub const ASK_NO: usize = 182;
 /// Refreshes the level of the microphone while it is on screen.
 pub const METER: usize = 50;
 pub const POLL: usize = 48;
+thread_local! {
+    /// The running job's input, kept for when a dialog holds the app.
+    static LIVE: RefCell<Option<Sender<Action>>> = const { RefCell::new(None) };
+}
+/// Hotkey ids are `REC + index`, or `+ 200` after a rebind (`bindings.rs`).
+fn action_of(id: usize) -> usize {
+    if (REC..REC + 400).contains(&id) {
+        REC + (id - REC) % 200
+    } else {
+        id
+    }
+}
+/// A hotkey that arrives while a dialog holds the app: clips still go to the job.
+pub fn busy_hotkey(id: usize) {
+    let clip = action_of(id) == CLIP;
+    let sent = clip
+        && LIVE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .is_some_and(|tx| tx.send(Action::Clip).is_ok())
+        });
+    if !sent {
+        Cue::Fail.play();
+    }
+}
 pub struct Studio {
     pub cfg: Config,
     pub mic: mic::Mic,
@@ -34,6 +63,8 @@ pub struct Studio {
     pub buffered: u32,
     pub note: String,
     pub bad: bool,
+    /// The recording or replay that waits for the game whose sound it needs.
+    pub ask: Option<usize>,
     pub hot: VideoKeys,
     pub start: Instant,
     pub target: Option<(u32, String)>,
@@ -44,6 +75,53 @@ pub struct Studio {
     /// Tests note the sounds instead of playing them.
     #[cfg(test)]
     pub heard: Vec<Cue>,
+}
+/// Messages the recorder sends in Portuguese: EN, PT, RU, ZH, JA.
+const SAYINGS: &[[&str; 5]] = &[
+    [
+        "Select the game or use the shortcut inside it.",
+        "Selecione o jogo ou use o atalho nele.",
+        "Выберите игру или используйте горячую клавишу в ней.",
+        "请选择游戏，或在游戏中使用快捷键。",
+        "ゲームを選ぶか、ゲーム内でショートカットを使ってください。",
+    ],
+    [
+        "No video encoder.",
+        "Sem codificador de vídeo.",
+        "Нет видеокодека.",
+        "没有视频编码器。",
+        "ビデオエンコーダーがありません。",
+    ],
+    [
+        "Game closed. Capture stopped.",
+        "Jogo encerrado. Captura interrompida.",
+        "Игра закрыта. Запись остановлена.",
+        "游戏已关闭，录制已停止。",
+        "ゲームが終了しました。録画を中断しました。",
+    ],
+    [
+        "Replay has no frames yet.",
+        "Replay ainda sem quadros.",
+        "В повторе пока нет кадров.",
+        "回放暂无画面。",
+        "リプレイにはまだフレームがありません。",
+    ],
+    [
+        "Wait for the previous clip.",
+        "Aguarde o clipe anterior.",
+        "Дождитесь предыдущего клипа.",
+        "请等待上一个剪辑完成。",
+        "前のクリップを待ってください。",
+    ],
+];
+impl Studio {
+    /// Translates a message from the recorder when it matches the Portuguese exactly.
+    fn said(&self, text: String) -> String {
+        SAYINGS
+            .iter()
+            .find(|row| row[1] == text)
+            .map_or(text, |row| row[self.lang].to_string())
+    }
 }
 fn label(i: usize, lang: usize) -> &'static str {
     const TEXT: &[[&str; 5]] = &[
@@ -101,7 +179,7 @@ fn label(i: usize, lang: usize) -> &'static str {
         [
             "Desktop",
             "Desktop inteiro",
-            "Весь рабочий стол",
+            "Рабочий стол",
             "桌面",
             "デスクトップ",
         ],
@@ -311,6 +389,7 @@ impl Studio {
             buffered: 0,
             note: String::new(),
             bad: false,
+            ask: None,
             hot: VideoKeys::load(&p.dir),
             start: Instant::now(),
             target: None,
@@ -366,6 +445,7 @@ impl Studio {
     unsafe fn tell(&mut self, h: HWND, text: String, bad: bool) {
         self.bad = bad;
         self.note = text;
+        self.ask = None;
         self.icon(h);
     }
     fn report(&mut self, topic: Topic, title: usize, detail: String) {
@@ -417,6 +497,8 @@ impl Studio {
         );
     }
     pub unsafe fn poll(&mut self, h: HWND) {
+        // Read first: a job that ends now may still have sent its last message.
+        let finished = self.running.as_ref().is_some_and(|j| j.handle.is_finished());
         while let Some(evt) = self.running.as_ref().and_then(|job| job.rx.try_recv().ok()) {
             match evt {
                 Event::Ready => {
@@ -446,11 +528,13 @@ impl Studio {
                     }
                 }
                 Event::Fail(e) => {
+                    let e = self.said(e);
                     self.report(Topic::Fail, 37, e.clone());
                     self.cue(Cue::Fail);
                     self.tell(h, e, true);
                 }
                 Event::Info(e) => {
+                    let e = self.said(e);
                     self.report(Topic::Fail, 38, e.clone());
                     self.cue(Cue::Fail);
                     self.tell(h, e, false);
@@ -461,15 +545,19 @@ impl Studio {
                 }
             }
         }
-        if self
-            .running
-            .as_ref()
-            .is_some_and(|j| j.handle.is_finished())
-        {
+        if finished {
             self.reset(h);
         }
     }
+    /// Windows is ending the session: finish the file before it closes us.
+    pub unsafe fn end(&mut self, h: HWND) {
+        if let Some(job) = &self.running {
+            let _ = job.tx.send(Action::Exit);
+        }
+        self.reset(h);
+    }
     unsafe fn reset(&mut self, h: HWND) {
+        LIVE.with(|c| c.borrow_mut().take());
         if let Some(j) = self.running.take() {
             let _ = j.handle.join();
         }
@@ -528,15 +616,25 @@ impl Studio {
             if self.running.is_none() {
                 self.cfg.pid = None;
                 if self.cfg.game {
-                    let choice = if let Some((pid, name)) = &self.target {
-                        process(*pid).filter(|n| n == name).map(|n| (*pid, n))
-                    } else if hotkey {
-                        target(GetForegroundWindow())
-                    } else {
-                        None
+                    let choice = match self.target.clone() {
+                        Some((pid, name)) => match process(pid).filter(|n| *n == name) {
+                            Some(n) => Some((pid, n)),
+                            // The chosen game is gone: a hotkey takes the program in front.
+                            None if hotkey => {
+                                let fg = target(GetForegroundWindow());
+                                if let Some((fpid, fname)) = fg.as_ref().filter(|(_, n)| *n == name) {
+                                    self.target = Some((*fpid, fname.clone()));
+                                }
+                                fg
+                            }
+                            None => None,
+                        },
+                        None if hotkey => target(GetForegroundWindow()),
+                        None => None,
                     };
                     let Some((pid, _)) = choice else {
                         self.tell(h, self.s(19).into(), true);
+                        self.ask = Some(id);
                         self.cue(Cue::Fail);
                         return;
                     };
@@ -554,6 +652,7 @@ impl Studio {
             }
             self.note.clear();
             self.bad = false;
+            self.ask = None;
             if let Some(job) = &self.running {
                 let _ = job.tx.send(Action::Set(self.rec, self.replay));
                 self.stopping = !self.rec && !self.replay;
@@ -564,6 +663,7 @@ impl Studio {
                 self.tell(h, String::new(), false);
             } else {
                 self.running = Some(record::start(self.cfg.clone(), self.rec, self.replay));
+                LIVE.with(|c| *c.borrow_mut() = self.running.as_ref().map(|j| j.tx.clone()));
                 SetTimer(h, POLL, 300, None);
                 self.icon(h);
             }
@@ -575,6 +675,7 @@ impl Studio {
         }
         self.note.clear();
         self.bad = false;
+        self.ask = None;
         match id {
             GAME => {}
             AUDIO => self.cfg.game = !self.cfg.game,
@@ -644,6 +745,7 @@ impl Studio {
         }
         self.note.clear();
         self.bad = false;
+        self.ask = None;
         match id {
             SIZE => self.cfg.res = chosen as u32,
             RATE => self.cfg.rate = chosen as u32,

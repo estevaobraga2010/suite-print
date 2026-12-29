@@ -19,7 +19,7 @@ class SetupWindow : Window
     const double Side=300;
     readonly Mark mark=new Mark();
     readonly Grid stage=new Grid();
-    readonly Push next=new Push(Look.Accent,Look.AccentHover), back=new Push(Look.Control,Look.Hover);
+    readonly Push next=new Push(Look.Accent), back=new Push(Look.Control);
     readonly StackPanel dots=new StackPanel { Orientation=Orientation.Horizontal, HorizontalAlignment=HorizontalAlignment.Center };
     readonly Corner close, minimize;
     readonly DispatcherTimer watch=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(400) };
@@ -47,6 +47,9 @@ class SetupWindow : Window
         Background=Brushes.Black;
         UseLayoutRounding=true;
         TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
+        // The fixed mode smooths letters only sideways, which leaves steps on every
+        // curve; this one smooths both ways, like src/text.rs.
+        TextOptions.SetTextHintingMode(this,TextHintingMode.Animated);
         FontFamily=Look.Font(Setup.language);
         WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=44, ResizeBorderThickness=new Thickness(0), GlassFrameThickness=new Thickness(0,0,0,1), CornerRadius=new CornerRadius(0) });
 
@@ -96,7 +99,8 @@ class SetupWindow : Window
         foot.Children.Add(next);
         foot.Children.Add(back);
         main.Children.Add(foot);
-        main.Children.Add(new Border { Margin=new Thickness(0,48,0,0), CornerRadius=new CornerRadius(18), Background=Look.B(Look.Panel), Child=stage, ClipToBounds=true });
+        stage.ClipToBounds=true;
+        main.Children.Add(new Glass(Face.Sheet,Look.Panel,12,stage) { Margin=new Thickness(0,48,0,0) });
 
         next.Click+=delegate { Forward(); };
         back.Click+=delegate { if(page==Page.Ask) Close(); else Go(page-1); };
@@ -181,7 +185,7 @@ class SetupWindow : Window
             scroll.FocusVisualStyle=Look.Focus;
             scroll.Content=text;
             box.Children.Add(accept);
-            box.Children.Add(new Border { CornerRadius=new CornerRadius(12), Background=Brushes.Black, Child=scroll, Margin=new Thickness(0,8,0,0) });
+            box.Children.Add(new Glass(Face.Well,Look.Well,10,scroll) { Margin=new Thickness(0,8,0,0) });
             box.LastChildFill=true;
         }
         if(p==Page.Options)
@@ -190,7 +194,7 @@ class SetupWindow : Window
             var row=Dock_(new DockPanel { Margin=new Thickness(0,0,0,12) },Dock.Top);
             if(!updating)
             {
-                var browse=Dock_(new Push(Look.Control,Look.Hover) { Margin=new Thickness(10,0,0,0) },Dock.Right);
+                var browse=Dock_(new Push(Look.Control) { Margin=new Thickness(10,0,0,0) },Dock.Right);
                 browse.Say(T(10));
                 row.Children.Add(browse);
                 browse.Click+=delegate {
@@ -207,10 +211,10 @@ class SetupWindow : Window
             field.FocusVisualStyle=null;
             field.CaretBrush=Brushes.White;
             AutomationProperties.SetName(field,T(9));
-            var edge=Look.B(Look.Black);
+            var edge=Look.B(Look.C(0x08080a));
             field.BorderBrush=edge;
             field.GotKeyboardFocus+=delegate { Move.Tint(edge,Look.Accent); };
-            field.LostKeyboardFocus+=delegate { Move.Tint(edge,Look.Black); };
+            field.LostKeyboardFocus+=delegate { Move.Tint(edge,Look.C(0x08080a)); };
             field.TextChanged+=delegate { Folder=field.Text; if(Error!=null) { Error=null; Notice(); } };
             // Of a long path, the end says more.
             field.Loaded+=delegate { field.ScrollToHorizontalOffset(double.MaxValue); };
@@ -237,7 +241,7 @@ class SetupWindow : Window
             Typography(percent);
             foot.Children.Add(percent);
             var track=new Grid { Height=10, Margin=new Thickness(0,8,0,14), Visibility=p==Page.Work?Visibility.Visible:Visibility.Hidden };
-            track.Children.Add(new Border { CornerRadius=new CornerRadius(5), Background=Look.B(Look.Control) });
+            track.Children.Add(new Glass(Face.Well,Look.Well,5,null));
             bar=new System.Windows.Shapes.Rectangle { Fill=Look.B(Look.Accent), RadiusX=5, RadiusY=5, HorizontalAlignment=HorizontalAlignment.Left, Width=0 };
             track.Children.Add(bar);
             foot.Children.Add(track);
@@ -284,7 +288,7 @@ class SetupWindow : Window
         text.ToolTip=path;
         card.Children.Add(small);
         card.Children.Add(text);
-        box.Children.Add(Dock_(new Border { Background=Look.B(Look.Tile), CornerRadius=new CornerRadius(12), Child=card, Margin=new Thickness(0,8,0,2) },Dock.Top));
+        box.Children.Add(Dock_(new Glass(Face.Well,Look.Well,10,card) { Margin=new Thickness(0,8,0,2) },Dock.Top));
     }
 
     // ---- Moving between pages
@@ -343,10 +347,10 @@ class SetupWindow : Window
         Fade(back,page==Page.Terms || page==Page.Options || page==Page.Ask);
         Fade(close,!Working);
         bool dim=page==Page.Terms && !Accepted;
-        if(page==Page.Ask) next.Paint(Look.Red,Look.RedHover,Look.Black);
-        else if(page==Page.Done) next.Paint(Look.Green,Look.C(0x5cf0a6),Look.Black);
-        else if(dim || page>=Page.Removed) next.Paint(Look.Control,Look.Hover,dim?Look.Muted:Look.White);
-        else next.Paint(Look.Accent,Look.AccentHover,Look.White);
+        if(page==Page.Ask) next.Paint(Look.Red,Look.Black);
+        else if(page==Page.Done) next.Paint(Look.Green,Look.Black);
+        else if(dim || page>=Page.Removed) next.Paint(Look.Control,dim?Look.Muted:Look.White);
+        else next.Paint(Look.Accent,Look.White);
     }
     static void Fade(Control c,bool on)
     {
@@ -462,8 +466,8 @@ class SetupWindow : Window
         wait.Start();
     }
 
-    const string Field="<TextBox FontSize='14' FontWeight='SemiBold' Foreground='White' SelectionBrush='#2B65FF' Height='44' VerticalContentAlignment='Center'>"
-        +"<TextBox.Template><ControlTemplate TargetType='TextBox'><Border Background='Black' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='2' CornerRadius='10' Padding='10,0'>"
+    const string Field="<TextBox FontSize='14' FontWeight='SemiBold' Foreground='White' SelectionBrush='#2B65FF' Height='46' VerticalContentAlignment='Center'>"
+        +"<TextBox.Template><ControlTemplate TargetType='TextBox'><Border Background='#08080A' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='2' CornerRadius='10' Padding='10,0'>"
         +"<ScrollViewer x:Name='PART_ContentHost' VerticalAlignment='Center' Focusable='False'/></Border></ControlTemplate></TextBox.Template></TextBox>";
     const string Scroll="<ScrollViewer VerticalScrollBarVisibility='Auto' Focusable='True'><ScrollViewer.Resources><Style TargetType='ScrollBar'><Setter Property='Width' Value='14'/><Setter Property='MinWidth' Value='14'/>"
         +"<Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ScrollBar'><Border Background='Transparent' Padding='4,10'><Track x:Name='PART_Track' IsDirectionReversed='True'>"

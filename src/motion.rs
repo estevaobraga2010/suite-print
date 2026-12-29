@@ -26,6 +26,8 @@ pub enum Part {
     Layer,
     Lift,
     Toast,
+    /// The content of a tab that has just been chosen.
+    Tab,
     Face,
     Guide,
     Badge,

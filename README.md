@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/vers%C3%A3o-2.2.0-2B65FF" alt="Versão 2.2.0">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-2.3.0-2B65FF" alt="Versão 2.3.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2B65FF" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/feito%20em-Rust-FF2D46" alt="Feito em Rust">
   <img src="https://img.shields.io/badge/idiomas-5-00E676" alt="5 idiomas">
@@ -23,7 +23,7 @@ O Suite Print captura a tela, edita a imagem, grava vídeo e salva os últimos s
 | | |
 | --- | --- |
 | **Captura** | Recorte uma área ou pegue a tela inteira por atalho, com temporizador. Funciona com jogos em tela cheia. |
-| **Editor** | Pincel com suavização, setas, retângulos, texto, imagens e borracha. Cada item continua editável até salvar. |
+| **Editor** | Pincel com suavização, setas, retângulos, texto, imagens e borracha. Cada item continua editável até salvar. As últimas capturas ficam na tela inicial. |
 | **Gravação** | Vídeo MP4 de 720p a 4K, a 30 ou 60 quadros por segundo, em H.264, codificado pela placa de vídeo: NVIDIA, AMD ou Intel. |
 | **Replay** | Guarda sempre os últimos 5 a 120 segundos na memória. Um atalho salva o trecho sem interromper nada. |
 | **Som** | Som do computador ou só do jogo, com microfone opcional. |
@@ -37,7 +37,7 @@ O Suite Print captura a tela, edita a imagem, grava vídeo e salva os últimos s
 
 ### Gravação e replay
 
-<img src="docs/images/gravando.png" alt="Painel com gravação e replay ligados e as opções de captura, vídeo, áudio e replay">
+<img src="docs/images/gravando.png" alt="Painel com gravação e replay ligados e a aba de vídeo aberta">
 
 ## Instalar
 
@@ -116,7 +116,7 @@ O script roda os testes, gera `Suite Print.exe` e `Instalador\Suite Print Setup.
 | --- | --- |
 | `src` | Aplicativo, testes e o programa que grava ícone e versão no executável |
 | `setup` | Instalador e desinstalador |
-| `assets` | Ícone, gerado por `node tools/icon.mjs`, e fonte Inter |
+| `assets` | Ícone, gerado por `node tools/icon.mjs`, e fonte Montserrat |
 | `Media` | FFmpeg e suas licenças |
 | `docs` | Manual e imagens do README |
 | `tools` | Geradores do ícone, do banner e da cena de exemplo |
@@ -134,4 +134,4 @@ O teste `cargo test --bin suiteprint live_game_window -- --ignored --nocapture` 
 ## Licenças de terceiros
 
 - FFmpeg, usado como executável separado: LGPL 3. Veja `Media\FFmpeg.txt` e `Media\LICENSE.txt`.
-- Fonte Inter: SIL OFL 1.1. Veja `assets\fonts\LICENSE.txt`.
+- Fonte Montserrat: SIL OFL 1.1. Veja `assets\fonts\LICENSE.txt`.

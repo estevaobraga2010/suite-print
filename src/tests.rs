@@ -19,9 +19,14 @@ fn stretched_coordinates() {
 fn translations() {
     assert_eq!(strings::WORDS.len(), 49);
     assert_eq!(strings::EXTRA.len(), 20);
-    for row in strings::WORDS.iter().chain(strings::EXTRA) {
+    for row in strings::WORDS.iter().chain(strings::EXTRA).chain(ui::TEXT) {
         assert!(row.iter().all(|s| !s.is_empty()));
     }
+}
+/// Colour in the memory of the picture. `GetPixel` returned random values while
+/// a game with anti-cheat was open.
+fn pixel(s: &Surface, x: i32, y: i32) -> u32 {
+    s.view()[(y * s.w + x) as usize] & 0xff_ffff
 }
 unsafe fn graphics() -> usize {
     let mut token = 0;
@@ -49,11 +54,11 @@ fn editor_roundtrip() {
             d.start((10, 15));
             d.motion((75, 90));
             d.finish();
-            assert_eq!(GetPixel(d.composed.dc, 20, 20), bgr(0x10171d));
+            assert_eq!(pixel(&d.composed, 20, 20), 0x10171d);
             d.history(false);
-            assert_eq!(GetPixel(d.composed.dc, 20, 20), bgr(0x235666));
+            assert_eq!(pixel(&d.composed, 20, 20), 0x235666);
             d.history(true);
-            assert_eq!(GetPixel(d.composed.dc, 20, 20), bgr(0x10171d));
+            assert_eq!(pixel(&d.composed, 20, 20), 0x10171d);
             for (i, tool) in [
                 Tool::Box,
                 Tool::Arrow,
@@ -255,30 +260,105 @@ fn tray_live() {
         gp::GdiplusShutdown(token);
     }
 }
-/// Whatever is under the mouse stays there while zooming.
+/// The picture never leaves the centre by itself, and the zoom moves smoothly.
 #[test]
-fn zoom_follows_mouse() {
+fn zoom_stays_centred() {
     unsafe {
-        let mut d = Doc::new(Surface::new(1920, 1080).unwrap()).unwrap();
+        use std::time::{Duration, Instant};
         let area = R(12, 76, 1026, 454);
-        let home = d.view(area);
-        for p in [(300, 200), (525, 303), (760, 480), (160, 90)] {
-            let at = |d: &Doc| {
+        for (w, h) in [(1920, 1080), (300, 200), (640, 2400)] {
+            let mut d = Doc::new(Surface::new(w, h).unwrap()).unwrap();
+            let home = d.view(area);
+            let centred = |d: &Doc| {
                 let v = d.view(area);
-                ((p.0 - v.0) as f64 / v.2 as f64, (p.1 - v.1) as f64 / v.3 as f64, v.2 as f64)
+                let off = (v.0 * 2 + v.2 - area.0 * 2 - area.2, v.1 * 2 + v.3 - area.1 * 2 - area.3);
+                assert!(off.0.abs() <= 1 && off.1.abs() <= 1, "{off:?} at {}", d.shown);
             };
-            let from = at(&d);
-            for closer in [true, true, true, false, false, false, false, false, true, true] {
-                d.zoom_at(p, area, closer);
-                let now = at(&d);
-                let off = (now.0 - from.0).abs().max((now.1 - from.1).abs()) * now.2;
-                assert!(off < 6., "{p:?} moved {off} px at {}", d.zoom);
+            let mut now = Instant::now();
+            let mut run = |d: &mut Doc, notches: &[f64]| {
+                let (mut frames, mut last, mut step) = (0, d.shown, 0f64);
+                for n in notches {
+                    d.zoom_by(*n);
+                    // The next notch arrives before the zoom has stopped.
+                    for _ in 0..4 {
+                        now = now.max(Instant::now()) + Duration::from_millis(16);
+                        d.glide(area, now, false);
+                        centred(d);
+                        let next = (d.shown / last).ln();
+                        assert!(next * n >= -1e-9, "never backwards");
+                        assert!((next - step).abs() < 0.1, "{step} then {next}: a jerk");
+                        (last, step) = (d.shown, next);
+                    }
+                }
+                while d.gliding() {
+                    now += Duration::from_millis(16);
+                    d.glide(area, now, false);
+                    centred(d);
+                    frames += 1;
+                    assert!(frames < 40, "too slow");
+                }
+                assert_eq!(d.shown, d.zoom);
+            };
+            run(&mut d, &[1.; 6]);
+            assert!(d.zoom > 3.8);
+            run(&mut d, &[-1.; 6]);
+            assert_eq!(d.view(area), home);
+            // To the limits and back: the full view is not skipped.
+            run(&mut d, &[1.; 20]);
+            assert_eq!(d.zoom, 8.);
+            d.pan_to(area, (90000, -90000));
+            let v = d.view(area);
+            assert!(v.2 < area.2 || v.0 <= area.0 && v.0 + v.2 >= area.0 + area.2 - 1);
+            assert!(v.3 < area.3 || v.1 <= area.1 + 1 && v.1 + v.3 >= area.1 + area.3 - 1);
+            while d.zoom > 1. {
+                d.zoom_by(-1.);
+            }
+            assert_eq!(d.zoom, 1.);
+            while d.glide(area, Instant::now(), false) {
+                Sleep(1);
             }
             assert_eq!(d.view(area), home);
+            // A picture that fits cannot be dragged away.
+            d.pan_to(area, (300, 200));
+            assert_eq!(d.view(area), home);
         }
-        d.pan_to(area, (9000, -9000));
-        let v = d.view(area);
-        assert!(v.0 < area.0 + area.2 && v.1 + v.3 > area.1);
+    }
+}
+/// The quick drawing used while zooming and the final one show the same picture.
+#[test]
+fn zoom_ends_without_a_jump() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = home_app(null_mut());
+            a.studio.hot.release(null_mut());
+            a.mode = Mode::Editor;
+            a.size = (1160, 790);
+            a.stage = ui::Stage::new(Motion::new(false));
+            a.doc = recent::whole(Path::new("tests/fixtures/scene.png")).and_then(|s| Doc::new(s));
+            let screen = Surface::new(1160, 790).unwrap();
+            ui::paint(&mut a, screen.dc);
+            for turn in [2., -4., 7.] {
+                a.doc.as_mut().unwrap().zoom_by(turn);
+                let area = a.area();
+                let mut last = vec![];
+                let mut frames = 0;
+                while a.doc.as_ref().unwrap().gliding() {
+                    last = grab(screen.dc, area).unwrap().view().to_vec();
+                    ui::paint(&mut a, screen.dc);
+                    frames += 1;
+                    Sleep(4);
+                }
+                assert!(frames > 8, "{frames} frames");
+                let end = grab(screen.dc, area).unwrap();
+                let off = |a: u32, b: u32| (0..3).map(|i| (a >> (i * 8) & 255).abs_diff(b >> (i * 8) & 255)).sum::<u32>();
+                let sum: u64 = last.iter().zip(end.view()).map(|(a, b)| off(*a, *b) as u64).sum();
+                let mean = sum as f64 / (last.len() * 3) as f64;
+                println!("after {turn}: {frames} frames, mean difference {mean:.2}");
+                assert!(mean < 3., "the picture changed by {mean} at the end");
+            }
+        }
+        gp::GdiplusShutdown(token);
     }
 }
 /// The frame of a text hugs the letters, and the text rests on the centre.
@@ -426,6 +506,7 @@ fn microphone_switch() {
             let dir = std::env::current_dir().unwrap().join(format!("target/qa/mic-{}", std::process::id()));
             a.cfg.dir = dir.clone();
             (a.size, a.studio.mic.on, a.studio.mic.device) = ((ui::W, ui::H), false, None);
+            a.tab = 2;
             let screen = Surface::new(ui::W, ui::H).unwrap();
             ui::paint(&mut a, screen.dc);
             let r = a.hits.iter().find(|h| h.0 == MIC).unwrap().1;
@@ -492,7 +573,7 @@ fn drawings_are_objects() {
             }
             (a.studio.lang, a.cfg.lang) = (1, 1);
             a.mode = Mode::Editor;
-            a.size = (1050, 630);
+            a.size = (1050, 650);
             let image = Surface::new(980, 454).unwrap();
             fill(image.dc, R(0, 0, 980, 454), 0x284453);
             a.doc = Doc::new(image);
@@ -506,7 +587,7 @@ fn drawings_are_objects() {
                 }
                 a.mouse_event(WM_LBUTTONUP, at(*points.last().unwrap()));
             };
-            let screen = Surface::new(1050, 630).unwrap();
+            let screen = Surface::new(1050, 650).unwrap();
             fs::create_dir_all("target/qa").unwrap();
             let shot = |a: &mut App, name: &str| {
                 ui::paint(a, screen.dc);
@@ -659,11 +740,11 @@ fn size_slider() {
             }
             (a.studio.lang, a.cfg.lang) = (1, 1);
             a.mode = Mode::Editor;
-            a.size = (1050, 630);
+            a.size = (1050, 650);
             let image = Surface::new(980, 454).unwrap();
             fill(image.dc, R(0, 0, 980, 454), 0x284453);
             a.doc = Doc::new(image);
-            let screen = Surface::new(1050, 630).unwrap();
+            let screen = Surface::new(1050, 650).unwrap();
             fs::create_dir_all("target/qa").unwrap();
             let shot = |a: &mut App, name: &str| {
                 ui::paint(a, screen.dc);
@@ -691,7 +772,7 @@ fn size_slider() {
             }
             shot(&mut a, "pen");
             // The circle has the colour and the size of the brush.
-            let bottom = 630 - 58 - 36;
+            let bottom = 650 - ui::ED_FOOT - 36;
             let ink = |p: P| screen.view()[(p.1 * 1050 + p.0) as usize] & 0xffffff;
             let middle = ball(d!());
             assert_eq!(ink((middle, bottom - last / 2)), SWATCHES[0]);
@@ -756,7 +837,7 @@ fn double_click_takes_one_line() {
             }
             (a.studio.lang, a.cfg.lang) = (1, 1);
             a.mode = Mode::Editor;
-            a.size = (1050, 630);
+            a.size = (1050, 650);
             let image = Surface::new(980, 454).unwrap();
             fill(image.dc, R(0, 0, 980, 454), 0x284453);
             a.doc = Doc::new(image);
@@ -774,7 +855,7 @@ fn double_click_takes_one_line() {
                 a.mouse_event(WM_LBUTTONDBLCLK, at(p));
                 a.mouse_event(WM_LBUTTONUP, at(p));
             };
-            let screen = Surface::new(1050, 630).unwrap();
+            let screen = Surface::new(1050, 650).unwrap();
             fs::create_dir_all("target/qa").unwrap();
             let shot = |a: &mut App, name: &str| {
                 ui::paint(a, screen.dc);
@@ -900,6 +981,7 @@ fn render_ui() {
             a.cfg.quick = false;
             a.key = 83;
             a.mods = 6;
+            a.hot = 1;
             a.status = "Atalho ativo: Ctrl + Shift + S".into();
             a.error = false;
             let panel = Surface::new(ui::W, ui::H).unwrap();
@@ -913,22 +995,33 @@ fn render_ui() {
             }
             gpu::pretend(None);
             ui::paint(&mut a, panel.dc);
-            for (i, y) in [204, 278, 352].into_iter().enumerate() {
+            for (i, y) in [252, 324, 396].into_iter().enumerate() {
                 assert_eq!(a.hit((330, y)), EDIT_KEY + i);
                 assert_eq!(a.hit((80, y)), REC + i);
             }
-            // Every control that existed before the redesign must stay reachable.
-            for id in [
-                1, 2, 4, 8, 9, 10, 11, 12, 13, 49, FOLDER, GAME, AUDIO, SIZE, FPS, RATE, LENGTH,
-                LESS, MORE, RC, MIC, MICS,
-            ]
-            .into_iter()
-            .chain(HELP_BASE..=HELP_LAST)
-            {
-                let r = a.hits.iter().find(|(n, _)| *n == id).expect("control").1;
-                assert!(r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= ui::W && r.1 + r.3 <= ui::H);
-                assert_eq!(a.hit((r.0 + r.2 / 2, r.1 + r.3 / 2)), id);
+            // Every control that existed before the tabs must stay reachable, on
+            // its tab. The selected half of a choice does not react.
+            let rail = [REC, REPLAY, CLIP, 13, 49, FOLDER];
+            let tabs: [&[usize]; 5] = [
+                &[ui::DELAY + 1, ui::DELAY + 2, ui::DELAY + 3, 11],
+                &[SIZE, FPS, RATE, RC],
+                &[AUDIO, GAME, MIC, MICS],
+                &[LESS, LENGTH, MORE],
+                &[ROW_KEY + CAPTURE, ROW_KEY, ROW_KEY + 1, ROW_KEY + 2],
+            ];
+            let delay = a.cfg.delay;
+            a.cfg.delay = 0;
+            for (tab, own) in tabs.iter().enumerate() {
+                a.tab = tab;
+                ui::paint(&mut a, panel.dc);
+                for &id in own.iter().chain(&rail) {
+                    let r = a.hits.iter().find(|(n, _)| *n == id).expect("control").1;
+                    assert!(r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= ui::W && r.1 + r.3 <= ui::H);
+                    assert_eq!(a.hit((r.0 + r.2 / 2, r.1 + r.3 / 2)), id);
+                }
             }
+            a.cfg.delay = delay;
+            a.tab = 0;
             // Longest labels, live readouts and an error, in every language.
             (a.studio.rec, a.studio.replay, a.studio.buffered) = (true, true, 12);
             a.studio.mic.on = true;
@@ -967,7 +1060,7 @@ fn render_ui() {
             a.studio.hot.begin(1);
             ui::paint(&mut a, panel.dc);
             assert_eq!(a.hit((80, 204)), 0);
-            assert_eq!(a.hit((720, 560)), KEY_SAVE);
+            assert_eq!(a.hit((720, 570)), KEY_SAVE);
             assert!(panel.save(Path::new("target/qa/shortcut.png")));
             a.studio.hot.draft = None;
             a.studio.hot.release(test_hwnd);
@@ -1190,7 +1283,7 @@ fn live_game_window() {
         assert_eq!(GetForegroundWindow(), dummy);
         record::live_frame_test();
         let shot = capture::dxgi(dummy).expect("DXGI");
-        assert_eq!(GetPixel(shot.dc, shot.w / 2, shot.h / 2), bgr(0x186363));
+        assert_eq!(pixel(&shot, shot.w / 2, shot.h / 2), 0x186363);
         let hot = APP.with(|s| s.borrow().as_ref().unwrap().hot);
         SendMessageW(hwnd, WM_HOTKEY, hot as usize, 0);
         UpdateWindow(hwnd);
@@ -1206,7 +1299,7 @@ fn live_game_window() {
             assert!(a.mode == Mode::Editor);
             let doc = a.doc.as_mut().unwrap();
             let im = &doc.base;
-            assert_eq!(GetPixel(im.dc, im.w / 2, im.h / 2), bgr(0x186363));
+            assert_eq!(pixel(&im, im.w / 2, im.h / 2), 0x186363);
             assert!((im.w - b.2 / 2).abs() <= 1 && (im.h - b.3 / 2).abs() <= 1);
             println!(
                 "DXGI {}x{} -> {}x{}; focus and color OK",
@@ -1472,8 +1565,65 @@ fn paint_cost() {
             };
             a.size = (ui::W, ui::H);
             time(&mut a, "settings");
+            a.size = (1920, 1009);
+            a.scale = ui::zoom(a.size, 1.);
+            time(&mut a, "settings maximized");
+            // Maximized on a 1080p monitor, idle and with both running.
+            a.size = (1920, 1080);
+            a.scale = ui::zoom(a.size, 1.);
+            time(&mut a, "settings 1920x1080");
+            (a.studio.rec, a.studio.replay) = (true, true);
+            time(&mut a, "settings 1920x1080 running");
+            (a.studio.rec, a.studio.replay) = (false, false);
+            // While the border is dragged, every frame has new sizes to make.
+            for (name, from) in [("resizing", (900, 640)), ("resizing large", (1700, 940))] {
+                let (mut worst, mut all) = (0f64, 0f64);
+                for i in 0..60 {
+                    a.size = (from.0 + i * 3, from.1 + i * 2);
+                    a.scale = ui::zoom(a.size, 1.);
+                    let out = Surface::new(a.size.0, a.size.1).unwrap();
+                    let t = std::time::Instant::now();
+                    ui::paint(&mut a, out.dc);
+                    GdiFlush();
+                    let ms = t.elapsed().as_secs_f64() * 1000.;
+                    worst = worst.max(ms);
+                    all += ms;
+                }
+                println!("{name}: {:.2} ms, worst {worst:.2} ms", all / 60.);
+            }
+            // The frames of a tab fading in.
+            for (w, h) in [(ui::W, ui::H), (1920, 1009)] {
+                a.size = (w, h);
+                a.scale = ui::zoom(a.size, 1.);
+                a.stage = ui::Stage::new(Motion::new(false));
+                let out = Surface::new(w, h).unwrap();
+                ui::paint(&mut a, out.dc);
+                let (mut n, mut worst) = (0, 0f64);
+                for tab in [1, 2, 3, 4, 0, 1, 2, 3, 4, 0] {
+                    a.choose_tab(tab);
+                    // The first visit also draws the words for the first time.
+                    if n > 0 && tab == 1 && worst > 0. {
+                        println!("  first visit {w}x{h}: worst {worst:.2} ms");
+                        worst = 0.;
+                    }
+                    loop {
+                        let t = std::time::Instant::now();
+                        ui::paint(&mut a, out.dc);
+                        GdiFlush();
+                        worst = worst.max(t.elapsed().as_secs_f64() * 1000.);
+                        n += 1;
+                        if !a.stage.motion.busy() {
+                            break;
+                        }
+                    }
+                }
+                println!("tab change {w}x{h}: {n} frames, worst {worst:.2} ms");
+            }
+            a.stage = ui::Stage::new(Motion::new(true));
+            a.size = (ui::W, ui::H);
             a.stage = ui::Stage::new(Motion::new(false));
             let out = Surface::new(ui::W, ui::H).unwrap();
+            (a.size, a.scale) = ((ui::W, ui::H), 1.);
             for (name, open) in [("dialog opening", true), ("dialog closing", false)] {
                 if open {
                     a.warn("Teste")
@@ -1523,6 +1673,34 @@ fn paint_cost() {
             fill(image.dc, R(0, 0, 1920, 1080), 0x284453);
             a.doc = Doc::new(image);
             time(&mut a, "editor");
+            for (w, h, iw, ih) in [(1160, 790, 1920, 1080), (1920, 1080, 2560, 1440), (2560, 1440, 3840, 2160)] {
+                let old = (a.size, a.doc.take());
+                a.size = (w, h);
+                a.stage = ui::Stage::new(Motion::new(false));
+                let image = Surface::new(iw, ih).unwrap();
+                fill(image.dc, R(9, 9, iw / 2, ih / 2), 0x284453);
+                a.doc = Doc::new(image);
+                let screen = Surface::new(w, h).unwrap();
+                ui::paint(&mut a, screen.dc);
+                let (mut n, mut worst, mut sum, mut end) = (0, 0f64, 0., 0.);
+                for turn in [6., -9., 12.] {
+                    a.doc.as_mut().unwrap().zoom_by(turn);
+                    loop {
+                        let t = std::time::Instant::now();
+                        ui::paint(&mut a, screen.dc);
+                        GdiFlush();
+                        let ms = t.elapsed().as_secs_f64() * 1000.;
+                        if !a.doc.as_ref().unwrap().gliding() {
+                            end = f64::max(end, ms);
+                            break;
+                        }
+                        (n, worst, sum) = (n + 1, worst.max(ms), sum + ms);
+                    }
+                }
+                println!("zoom {w}x{h} of {iw}x{ih}: {:.2} ms, worst {worst:.2} ms, last frame {end:.2} ms", sum / n as f64);
+                (a.size, a.doc) = old;
+            }
+            a.stage = ui::Stage::new(Motion::new(true));
             // Dragging a large photo over the capture.
             {
                 let mut photo = Surface::new(4000, 3000).unwrap();
@@ -1792,6 +1970,456 @@ fn font_pace() {
 
 /// Runs one transition to its end, keeps pictures of it, and requires the last
 /// frame to be equal to the still screen.
+/// The editor at the sizes and languages that matter: pictures for the eye, and
+/// no two controls touching or leaving the window anywhere.
+#[test]
+fn editor_bars() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            a.mode = Mode::Editor;
+            let mut d = Doc::new(Surface::new(960, 500).unwrap()).unwrap();
+            d.insert_image_centered(Rc::new(Image::open(Path::new("tests/fixtures/scene.png")).unwrap()));
+            Rc::make_mut(&mut d.layers[0]).bounds = R(0, 0, 960, 500);
+            d.selected = None;
+            d.render();
+            a.doc = Some(d);
+            fs::create_dir_all("target/qa").unwrap();
+            // Without a picture selected, a mark gives the bars something to work on.
+            {
+                let d = a.doc.as_mut().unwrap();
+                d.set(Tool::Arrow);
+                d.start((200, 300));
+                d.motion((420, 160));
+                d.finish();
+                d.deselect();
+            }
+            let check = |a: &mut App, name: &str| {
+                let out = Surface::new(a.size.0, a.size.1).unwrap();
+                ui::paint(a, out.dc);
+                for (i, (m, p)) in a.hits.iter().enumerate() {
+                    assert!(
+                        p.0 >= 0 && p.1 >= 0 && p.0 + p.2 <= a.size.0 && p.1 + p.3 <= a.size.1,
+                        "{m} leaves the window, {name}"
+                    );
+                    for (n, q) in &a.hits[i + 1..] {
+                        let apart = p.0 + p.2 <= q.0
+                            || q.0 + q.2 <= p.0
+                            || p.1 + p.3 <= q.1
+                            || q.1 + q.3 <= p.1;
+                        assert!(apart, "{m} overlaps {n}, {name}");
+                    }
+                }
+                for id in [20, 21, 22, ERASER, 24, 25, 26, 27, 28, 29, 36, 37, 38, FULL] {
+                    assert!(a.hits.iter().any(|h| h.0 == id), "{id} is missing, {name}");
+                }
+                out
+            };
+            for lang in 0..5 {
+                (a.studio.lang, a.cfg.lang) = (lang, lang);
+                for width in [680, 700, 760, 890, 1050, 1180, 1600] {
+                    a.size = (width, 450);
+                    for tool in [Tool::Pen, Tool::Arrow, Tool::Box, Tool::Eraser, Tool::Text, Tool::Image] {
+                        for chosen in [false, true] {
+                            let d = a.doc.as_mut().unwrap();
+                            d.set(tool);
+                            d.selected = (chosen && tool != Tool::Eraser).then_some(match tool {
+                                Tool::Image => 0,
+                                _ => 1,
+                            });
+                            check(&mut a, &format!("lang {lang}, width {width}, {chosen}"));
+                        }
+                    }
+                }
+            }
+            for (lang, code) in [(1, "pt"), (2, "ru"), (0, "en"), (3, "zh"), (4, "ja")] {
+                (a.studio.lang, a.cfg.lang) = (lang, lang);
+                JAPANESE.store(lang == 4, std::sync::atomic::Ordering::Relaxed);
+                for (name, size) in [("wide", (1600, 900)), ("1050", (1050, 630)), ("700", (700, 450))] {
+                    if lang != 1 && lang != 2 && name != "700" {
+                        continue;
+                    }
+                    a.size = size;
+                    let d = a.doc.as_mut().unwrap();
+                    d.set(Tool::Pen);
+                    d.selected = None;
+                    a.mouse = (-1, -1);
+                    let out = check(&mut a, name);
+                    assert!(out.save(Path::new(&format!("target/qa/bars-{code}-{name}.png"))));
+                }
+            }
+            // The other states of the bottom bar at the smallest window.
+            (a.studio.lang, a.cfg.lang) = (2, 2);
+            a.size = (700, 450);
+            for (name, tool, chosen) in [
+                ("arrow", Tool::Arrow, Some(1)),
+                ("eraser", Tool::Eraser, None),
+                ("text", Tool::Text, None),
+                ("image", Tool::Image, Some(0)),
+            ] {
+                let d = a.doc.as_mut().unwrap();
+                d.set(tool);
+                d.selected = chosen;
+                let out = check(&mut a, name);
+                assert!(out.save(Path::new(&format!("target/qa/bars-ru-700-{name}.png"))));
+            }
+            // Tooltip of the full screen button.
+            (a.studio.lang, a.cfg.lang) = (1, 1);
+            a.size = (1050, 630);
+            a.doc.as_mut().unwrap().set(Tool::Pen);
+            a.doc.as_mut().unwrap().selected = None;
+            check(&mut a, "tip");
+            let r = a.hits.iter().find(|h| h.0 == FULL).unwrap().1;
+            a.mouse = (r.0 + r.2 / 2, r.1 + r.3 / 2);
+            let out = check(&mut a, "tip");
+            assert!(out.save(Path::new("target/qa/bars-tip.png")));
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Full screen on a window that is never shown: it covers the monitor, puts the
+/// window back exactly, and every way out of the editor leaves it.
+#[test]
+fn full_screen_state() {
+    unsafe {
+        let token = graphics();
+        {
+            let hwnd = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_OVERLAPPEDWINDOW,
+                120,
+                90,
+                900,
+                600,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            a.hwnd = hwnd;
+            let bounds = || {
+                let mut r = zeroed();
+                GetWindowRect(hwnd, &mut r);
+                rect(r)
+            };
+            let style = || GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let (before, plain) = (bounds(), style());
+            // Not while selecting an area; the home screen has a full screen too.
+            a.mode = Mode::Selection;
+            a.keyboard(VK_F11 as usize);
+            assert!(a.full.is_none() && bounds() == before);
+            a.mode = Mode::Settings;
+            a.keyboard(VK_F11 as usize);
+            assert!(a.full.is_some() && bounds() != before);
+            a.keyboard(27);
+            assert!(a.full.is_none());
+            assert_eq!((bounds(), style()), (before, plain));
+            // What is kept for the way back is the window, not the full screen.
+            a.home_window = true;
+            a.toggle_full();
+            a.keep_home();
+            let kept = a.home.as_ref().unwrap();
+            assert!(!kept.maximized);
+            assert_eq!(rect(kept.placement.rcNormalPosition).2, before.2);
+            a.leave_full();
+            a.home_window = false;
+            a.mode = Mode::Editor;
+            let image = Surface::new(640, 360).unwrap();
+            a.doc = Doc::new(image);
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as _;
+            GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+            a.keyboard(VK_F11 as usize);
+            assert!(a.full.is_some() && bounds() == rect(mi.rcMonitor));
+            assert_eq!(style() & WS_CAPTION as isize, 0);
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            assert_eq!(a.size, (bounds().2, bounds().3), "measured again");
+            // A held key does not flicker.
+            a.event(WM_KEYDOWN, VK_F11 as usize, 1 << 30);
+            assert!(a.full.is_some());
+            a.action(FULL);
+            assert!(a.full.is_none());
+            assert_eq!((bounds(), style()), (before, plain));
+            // Esc leaves full screen before anything it did before, and menus,
+            // dialogs and text come before that.
+            a.toggle_full();
+            a.doc.as_mut().unwrap().set(Tool::Image);
+            a.open_popup(31, vec![(0, "x".into())], 0);
+            a.keyboard(27);
+            assert!(a.popup.is_none() && a.full.is_some());
+            a.warn("x");
+            a.keyboard(27);
+            assert!(a.dialog.is_none() && a.full.is_some());
+            a.keyboard(27);
+            assert!(a.full.is_none() && a.doc.as_ref().unwrap().tool == Tool::Image);
+            a.keyboard(27);
+            assert!(a.doc.as_ref().unwrap().tool == Tool::Pen);
+            // A display change, and closing with unsaved work.
+            a.toggle_full();
+            a.event(WM_APP + 3, 0, 0);
+            assert!(a.full.is_none() && bounds() == before);
+            a.toggle_full();
+            a.doc.as_mut().unwrap().dirty = true;
+            a.close();
+            assert!(a.full.is_none() && a.dialog.is_some() && bounds() == before);
+            a.dialog = None;
+            // Leaving the editor forgets it without showing the window.
+            a.toggle_full();
+            a.finish_close();
+            assert!(a.full.is_none() && a.mode == Mode::Settings);
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            DestroyWindow(hwnd);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// A hit may only sit on another when it is the shortcut on its own tile.
+fn apart(hits: &[(usize, R)], size: P, name: &str) {
+    for (i, (m, p)) in hits.iter().enumerate() {
+        assert!(
+            p.0 >= 0 && p.1 >= 0 && p.0 + p.2 <= size.0 && p.1 + p.3 <= size.1,
+            "{m} leaves the window, {name}"
+        );
+        for (n, q) in &hits[i + 1..] {
+            let free = p.0 + p.2 <= q.0
+                || q.0 + q.2 <= p.0
+                || p.1 + p.3 <= q.1
+                || q.1 + q.3 <= p.1;
+            let chip = (EDIT_KEY..=EDIT_LAST).contains(n) && *m + EDIT_KEY == REC + n;
+            assert!(free || chip, "{m} overlaps {n}, {name}");
+        }
+    }
+}
+/// The home screen as installed, so that pictures show nothing personal.
+unsafe fn home_app(owner: HWND) -> App {
+    let mut a = App::new(null_mut());
+    if a.hot != 0 {
+        UnregisterHotKey(null_mut(), a.hot);
+    }
+    let cfg = &mut a.studio.cfg;
+    (cfg.seconds, cfg.fps, cfg.rate, cfg.game, cfg.res, cfg.vbr) = record::Config::parse_prefs("");
+    a.studio.hot.values = std::array::from_fn(bindings::Binding::default_for);
+    a.studio.hot.register(owner);
+    (a.cfg.mods, a.cfg.key, a.mods, a.key, a.cfg.delay, a.cfg.quick) = (6, 83, 6, 83, 0, false);
+    (a.hot, a.error) = (1, false);
+    a.studio.mic.on = true;
+    a.studio.mic.pretend(0.7, false);
+    a.studio.mic.device = Some(("x".into(), "Microfone (HyperX QuadCast S USB Audio)".into()));
+    // The clock stays at zero.
+    a.studio.start += std::time::Duration::from_secs(3600);
+    a
+}
+unsafe fn hidden_window() -> HWND {
+    let hwnd = CreateWindowExW(
+        0,
+        wide("STATIC").as_ptr(),
+        null(),
+        WS_POPUP,
+        0,
+        0,
+        900,
+        640,
+        null_mut(),
+        null_mut(),
+        GetModuleHandleW(null()),
+        null(),
+    );
+    assert!(!hwnd.is_null());
+    hwnd
+}
+/// Every tab, language, size and state: nothing overlaps, leaves the window or
+/// is left without room. Pictures go to `target/qa/home-*.png`.
+#[test]
+fn home_screen() {
+    unsafe {
+        let token = graphics();
+        {
+            let owner = hidden_window();
+            let mut a = home_app(owner);
+            fs::create_dir_all("target/qa").unwrap();
+            let shots = recent::pretend(6);
+            let tabs = ["captura", "video", "audio", "replay", "atalhos"];
+            let codes = ["en", "pt", "ru", "zh", "ja"];
+            let sizes = [(900, 640), (1040, 720), (1140, 775), (1140, 860), (1366, 700), (1920, 1009), (1920, 1080), (2560, 1080), (2560, 1440)];
+            let states = [("idle", false, false), ("rec", true, false), ("replay", false, true), ("run", true, true), ("bad", true, true), ("ask", false, false)];
+            let mut wrong = vec![];
+            for (lang, code) in codes.iter().enumerate() {
+                (a.studio.lang, a.cfg.lang) = (lang, lang);
+                JAPANESE.store(lang == 4, std::sync::atomic::Ordering::Relaxed);
+                for size in sizes {
+                    a.size = size;
+                    a.scale = ui::zoom(size, 1.);
+                    let out = Surface::new(size.0, size.1).unwrap();
+                    for (tab, tab_name) in tabs.iter().enumerate() {
+                        for (state, rec, replay) in states {
+                            a.tab = tab;
+                            (a.studio.rec, a.studio.replay) = (rec, replay);
+                            // Everything that can go wrong at once.
+                            let bad = state == "bad";
+                            a.studio.mic.pretend(if bad { 0. } else { 0.7 }, bad);
+                            a.recent = Some(if state == "rec" { vec![] } else { shots.clone() });
+                            a.studio.bad = bad;
+                            a.studio.ask = (state == "ask").then_some(if tab % 2 == 0 { REPLAY } else { REC });
+                            a.studio.note = if bad { a.studio.s(19).into() } else { String::new() };
+                            gpu::pretend(Some(if bad { gpu::Kind::Cpu } else { gpu::Kind::Nvenc }));
+                            a.error = bad;
+                            a.status = if bad {
+                                format!("{} {}Ctrl + Shift + S", a.cfg.s(9), a.cfg.s(11))
+                            } else {
+                                format!("{}Ctrl + Shift + S", a.cfg.s(11))
+                            };
+                            let name = format!("{code}-{}x{}-{tab_name}-{state}", size.0, size.1);
+                            ui::paint(&mut a, out.dc);
+                            apart(&a.hits, size, &name);
+                            if a.stage.overflow {
+                                wrong.push(name.clone());
+                            }
+                            let wanted = match size {
+                                (1140, 860) => lang == 1 && state != "bad" || tab == 1 && state == "idle" || lang == 2 && bad,
+                                (900, _) => state == "ask" && tab == 2 || state == "idle" && (lang == 1 || lang == 2 || tab == 1) || lang == 1 && state == "run" && tab == 1,
+                                (1920, 1080) => lang == 1 && (state == "idle" || state == "run"),
+                                _ => false,
+                            };
+                            if wanted {
+                                assert!(out.save(Path::new(&format!("target/qa/home-{name}.png"))));
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(wrong.is_empty(), "no room: {wrong:?}");
+            gpu::pretend(None);
+            a.studio.hot.release(owner);
+            DestroyWindow(owner);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+#[test]
+fn tabs_and_keys() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            assert_eq!(a.tab, 0);
+            a.keyboard(VK_LEFT as usize);
+            assert_eq!(a.tab, 4);
+            a.keyboard(VK_RIGHT as usize);
+            a.keyboard(VK_RIGHT as usize);
+            assert_eq!(a.tab, 1);
+            a.action(ui::TAB + 2);
+            assert_eq!(a.tab, 2);
+            // A menu keeps the keys to itself.
+            a.open_popup(SIZE, vec![(0, "x".into())], 0);
+            a.keyboard(VK_RIGHT as usize);
+            assert_eq!(a.tab, 2);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Replay with "game only" and no game: asks for it instead of just refusing.
+#[test]
+fn asks_for_the_game() {
+    unsafe {
+        let token = graphics();
+        {
+            let hwnd = hidden_window();
+            let mut a = home_app(null_mut());
+            a.studio.hot.release(null_mut());
+            a.studio.lang = 1;
+            a.cfg.dir = std::env::current_dir().unwrap().join("target/qa");
+            a.size = (ui::W, ui::H);
+            (a.studio.cfg.game, a.studio.target) = (true, None);
+            let panel = Surface::new(ui::W, ui::H).unwrap();
+            ui::paint(&mut a, panel.dc);
+            let there = |a: &App| [ASK_GAME, ASK_ALL, ASK_NO].map(|id| a.hits.iter().any(|h| h.0 == id));
+            assert_eq!(there(&a), [false; 3]);
+            a.hwnd = hwnd;
+            for id in [REPLAY, REC] {
+                a.action(id);
+                assert_eq!(a.studio.ask, Some(id));
+                assert!(a.studio.running.is_none() && !a.studio.rec && !a.studio.replay);
+            }
+            ui::paint(&mut a, panel.dc);
+            assert_eq!(there(&a), [true; 3]);
+            // This window holds the focus, so "game in focus" is not offered.
+            a.action(ASK_GAME);
+            if let Some(p) = a.popup.take() {
+                assert!(p.target == ASK_GAME && p.items.iter().all(|i| i.0 != 1));
+            }
+            a.action(ASK_NO);
+            assert!(a.studio.ask.is_none() && a.studio.note.is_empty() && !a.studio.bad);
+            // Any other setting also answers it.
+            a.action(REPLAY);
+            a.action(FPS);
+            assert!(a.studio.ask.is_none());
+            DestroyWindow(hwnd);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// The capture shortcut in the sheet: the checks and messages of before.
+#[test]
+fn capture_shortcut_sheet() {
+    unsafe {
+        let token = graphics();
+        {
+            let hwnd = hidden_window();
+            let mut a = home_app(null_mut());
+            a.studio.hot.release(null_mut());
+            let dir = std::env::current_dir().unwrap().join(format!("target/qa/capture-{}", std::process::id()));
+            a.cfg.dir = dir.clone();
+            a.hwnd = hwnd;
+            a.hot = 0;
+            a.action(ROW_KEY + CAPTURE);
+            let draft = |a: &App| a.studio.hot.draft.as_ref().map(|d| (d.binding, d.error.clone()));
+            assert_eq!(draft(&a).unwrap().0, Binding { mods: 6, key: 83 });
+            // A key the capture never took.
+            a.capture_key(WM_HOTKEY, 0, ((48isize) << 16) | 2);
+            assert!(!draft(&a).unwrap().1.is_empty());
+            // A letter alone, and the shortcut of a video action.
+            for (refused, message) in [
+                (Binding { mods: 0, key: 65 }, a.cfg.s(8)),
+                (a.studio.hot.values[1], a.cfg.s(9)),
+            ] {
+                a.studio.hot.draft.as_mut().unwrap().binding = refused;
+                a.action(KEY_SAVE);
+                assert!(draft(&a).unwrap().1.starts_with(message));
+                assert_eq!((a.cfg.mods, a.cfg.key, a.mods, a.key), (6, 83, 6, 83));
+            }
+            let free = Binding { mods: 3, key: VK_F21 as u32 };
+            a.studio.hot.draft.as_mut().unwrap().binding = free;
+            a.action(KEY_SAVE);
+            assert!(a.studio.hot.draft.is_none() && a.hot != 0 && !a.error);
+            assert_eq!((a.cfg.mods, a.cfg.key), (free.mods, free.key));
+            assert_eq!(fs::read_to_string(dir.join("atalho.txt")).unwrap(), "3,132");
+            a.action(ROW_KEY + CAPTURE);
+            a.action(KEY_DEFAULT);
+            assert_eq!(draft(&a).unwrap().0, Binding { mods: 6, key: 83 });
+            a.action(KEY_CANCEL);
+            assert_eq!((a.cfg.mods, a.cfg.key), (free.mods, free.key));
+            UnregisterHotKey(hwnd, a.hot);
+            fs::remove_file(dir.join("atalho.txt")).unwrap();
+            fs::remove_dir(dir).unwrap();
+            DestroyWindow(hwnd);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
 unsafe fn run(a: &mut App, name: &str, area: R, change: &mut dyn FnMut(&mut App)) {
         let mut out = Surface::new(a.size.0, a.size.1).unwrap();
         a.stage.motion.instant = false;
@@ -1848,9 +2476,9 @@ fn transitions_settle() {
             a.studio.start += std::time::Duration::from_secs(3600);
             fs::create_dir_all("target/qa").unwrap();
             a.size = (ui::W, ui::H);
-            let rail = R(10, 74, 380, 330);
+            let rail = R(10, 74, 380, 370);
             run(&mut a, "record", rail, &mut |a| a.studio.rec = true);
-            run(&mut a, "replay", R(10, 240, 380, 330), &mut |a| {
+            run(&mut a, "replay", R(10, 240, 380, 370), &mut |a| {
                 (a.studio.replay, a.studio.buffered) = (true, 12)
             });
             run(&mut a, "clip", rail, &mut |a| a.stage.motion.kick((Part::Flash, CLIP), 700.));
@@ -1858,23 +2486,32 @@ fn transitions_settle() {
                 (a.studio.rec, a.studio.replay) = (false, false)
             });
             run(&mut a, "hover", rail, &mut |a| a.mouse = (80, 120));
+            run(&mut a, "ask", R(10, 430, 380, 300), &mut |a| a.studio.ask = Some(REPLAY));
+            run(&mut a, "ask-close", R(10, 430, 380, 300), &mut |a| a.studio.ask = None);
             run(&mut a, "press", rail, &mut |a| {
                 a.pressed = 13;
             });
             a.pressed = 0;
             a.mouse = (-1, -1);
-            run(&mut a, "toggle", R(720, 60, 410, 360), &mut |a| {
+            let panel = R(390, 30, 730, 520);
+            run(&mut a, "tab", panel, &mut |a| a.choose_tab(1));
+            run(&mut a, "toggle", panel, &mut |a| {
                 a.studio.cfg.fps = 90 - a.studio.cfg.fps;
                 a.studio.cfg.vbr = !a.studio.cfg.vbr;
-                a.cfg.quick = !a.cfg.quick;
-                a.mods ^= 1;
             });
-            run(&mut a, "saved", R(720, 20, 410, 100), &mut |a| a.done(9));
-            run(&mut a, "menu", R(720, 220, 410, 330), &mut |a| {
+            a.tab = 4;
+            run(&mut a, "saved", panel, &mut |a| a.done(ROW_KEY));
+            a.tab = 1;
+            run(&mut a, "menu", panel, &mut |a| {
                 let (items, active) = a.studio.menu_data(SIZE).unwrap();
                 a.open_popup(SIZE, items, active);
             });
-            run(&mut a, "menu-close", R(720, 220, 410, 330), &mut |a| a.close_popup());
+            run(&mut a, "menu-close", panel, &mut |a| a.close_popup());
+            run(&mut a, "tab-back", panel, &mut |a| a.choose_tab(0));
+            run(&mut a, "switch", panel, &mut |a| {
+                a.cfg.quick = !a.cfg.quick;
+                a.cfg.delay = if a.cfg.delay == 10 { 0 } else { 10 };
+            });
             run(&mut a, "sheet", R(300, 220, 540, 370), &mut |a| a.studio.hot.begin(1));
             run(&mut a, "sheet-close", R(300, 220, 540, 370), &mut |a| a.studio.hot.draft = None);
             run(&mut a, "dialog", R(300, 220, 540, 370), &mut |a| a.warn("Teste"));
@@ -2045,7 +2682,7 @@ fn frame_pace() {
         APP.with(|a| *a.borrow_mut() = Some(app));
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         UpdateWindow(hwnd);
-        let target = HELP_BASE;
+        let target = ui::TAB + 1;
         let r = APP.with(|a| {
             let a = a.borrow();
             let hits = &a.as_ref().unwrap().hits;
@@ -2067,7 +2704,7 @@ fn frame_pace() {
         message_loop(hwnd);
         script.join().unwrap();
         let app = APP.with(|a| a.borrow_mut().take()).unwrap();
-        assert!(app.dialog.is_some(), "the click did not run on release");
+        assert!(app.tab == 1, "the click did not run on release");
         assert!(!app.stage.motion.busy());
         let frames = FRAMES.with(|f| f.borrow().clone());
         let mut gaps: Vec<f64> = frames
@@ -2109,6 +2746,8 @@ fn readme_images() {
             assert!((0..3).all(|i| a.studio.hot.active(i)), "close Suite Print first");
             (a.studio.lang, a.cfg.lang, a.cfg.quick) = (1, 1, false);
             (a.key, a.mods, a.error) = (83, 6, false);
+            // Only for the picture: shown as registered.
+            a.hot = 1;
             a.status = "Atalho ativo: Ctrl + Shift + S".into();
             a.studio.mic.device = Some(("x".into(), "Microfone USB".into()));
             let icon = LoadImageW(
@@ -2127,6 +2766,7 @@ fn readme_images() {
             a.studio.mic.on = true;
             a.studio.mic.pretend(0.7, false);
             gpu::pretend(Some(gpu::Kind::Nvenc));
+            a.tab = 1;
             ui::paint(&mut a, panel.dc);
             // The icon resource only exists in the final executable.
             fill(panel.dc, R(20, 20, 44, 44), 0);
@@ -2165,6 +2805,240 @@ fn readme_images() {
             let editor = Surface::new(1140, 720).unwrap();
             ui::paint(&mut a, editor.dc);
             assert!(editor.save(Path::new("docs/images/editor.png")));
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+#[test]
+fn tiny_captures_do_not_panic() {
+    unsafe {
+        let token = graphics();
+        fs::create_dir_all("target/qa").unwrap();
+        assert!(Surface::new(4, 4).unwrap().save(Path::new("target/qa/tiny.png")));
+        let image = Rc::new(Image::open(Path::new("target/qa/tiny.png")).unwrap());
+        for (w, h) in [(2, 2), (3, 200)] {
+            let mut d = Doc::new(Surface::new(w, h).unwrap()).unwrap();
+            d.insert_image_centered(image.clone());
+            d.set(Tool::Pen);
+            d.start((0, 0));
+            d.motion((w - 1, h - 1));
+            d.finish();
+            for tool in [Tool::Box, Tool::Arrow] {
+                d.set(tool);
+                d.start((0, 0));
+                d.motion((w - 1, h - 1));
+                d.finish();
+            }
+            d.set(Tool::Text);
+            let mut note = d.mark((0, 0));
+            note.caption = "Texto".into();
+            d.layers.push(Rc::new(note));
+            d.render();
+            for i in 0..d.layers.len() {
+                for kind in [DragKind::Move, DragKind::Resize] {
+                    for to in [(-100_000, -100_000), (100_000, 100_000), (0, 0)] {
+                        d.selected = Some(i);
+                        d.tool = d.layers[i].tool;
+                        d.drag = Some(((0, 0), (*d.layers[i]).clone(), kind));
+                        d.motion(to);
+                        d.finish();
+                    }
+                }
+            }
+        }
+        // Images must go before GDI+ shuts down.
+        drop(image);
+        gp::GdiplusShutdown(token);
+    }
+}
+#[test]
+fn click_without_move_leaves_nothing() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut d = Doc::new(Surface::new(400, 300).unwrap()).unwrap();
+            for (k, tool) in [Tool::Arrow, Tool::Box].into_iter().enumerate() {
+                d.set(tool);
+                let (layers, undo) = (d.layers.len(), d.undo_len());
+                d.dirty = false;
+                d.start((50, 50));
+                d.finish();
+                assert_eq!(d.layers.len(), layers, "click {k}");
+                assert_eq!(d.undo_len(), undo, "click {k}");
+                assert!(!d.dirty, "click {k}");
+                d.start((50, 50));
+                d.motion((60, 60));
+                d.finish();
+                assert_eq!(d.layers.len(), layers + 1, "drag {k}");
+                assert_eq!(d.undo_len(), undo + 1, "drag {k}");
+            }
+            d.set(Tool::Pen);
+            let layers = d.layers.len();
+            d.start((50, 50));
+            d.finish();
+            assert_eq!(d.layers.len(), layers + 1, "pen dot");
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+#[test]
+fn wheel_changes_only_the_width() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut d = Doc::new(Surface::new(400, 300).unwrap()).unwrap();
+            d.set(Tool::Pen);
+            d.ink = 0xff0000;
+            d.start((10, 10));
+            d.motion((100, 10));
+            d.finish();
+            d.ink = 0x00ff00;
+            d.start((100, 12));
+            d.motion((150, 40));
+            d.finish();
+            assert_eq!(d.layers.len(), 1);
+            assert_eq!(d.layers[0].strokes.len(), 2);
+            d.selected = Some(0);
+            let undo = d.undo_len();
+            for _ in 0..10 {
+                d.resize_tool(d.tool_size() + 1);
+            }
+            assert_eq!(d.undo_len(), undo + 1);
+            let s = &d.layers[0].strokes;
+            assert_eq!((s[0].ink, s[1].ink), (0xff0000, 0x00ff00));
+            assert!(s.iter().all(|s| s.width == 14));
+            d.history(false);
+            assert_eq!(d.undo_len(), undo);
+            let s = &d.layers[0].strokes;
+            assert!(s.iter().all(|s| s.width == 4));
+            assert_eq!((s[0].ink, s[1].ink), (0xff0000, 0x00ff00));
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+#[test]
+fn editing_keys_wait_for_a_drag() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            a.mode = Mode::Editor;
+            a.size = (1050, 650);
+            a.doc = Doc::new(Surface::new(400, 300).unwrap());
+            let d = a.doc.as_mut().unwrap();
+            d.set(Tool::Pen);
+            d.start((10, 10));
+            a.keyboard(b'E' as usize);
+            assert!(a.doc.as_ref().unwrap().tool != Tool::Eraser);
+            a.doc.as_mut().unwrap().finish();
+            a.keyboard(b'E' as usize);
+            assert!(a.doc.as_ref().unwrap().tool == Tool::Eraser);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+#[test]
+fn caption_field_does_not_wrap() {
+    unsafe {
+        let token = graphics();
+        {
+            let hwnd = CreateWindowExW(
+                0, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, 1050, 790,
+                null_mut(), null_mut(), GetModuleHandleW(null()), null(),
+            );
+            let mut a = App::new(null_mut());
+            if a.hot != 0 {
+                UnregisterHotKey(null_mut(), a.hot);
+            }
+            a.hwnd = hwnd;
+            a.mode = Mode::Editor;
+            a.size = (1050, 650);
+            a.doc = Doc::new(Surface::new(400, 300).unwrap());
+            a.doc.as_mut().unwrap().set(Tool::Text);
+            a.begin_text((100, 100));
+            assert!(!a.input.is_null());
+            let style = GetWindowLongPtrW(a.input, GWL_STYLE) as u32;
+            assert!(style & ES_AUTOHSCROLL as u32 != 0);
+            assert!(style & ES_WANTRETURN as u32 != 0);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+#[test]
+fn exif_orientation_turns_the_picture() {
+    unsafe {
+        let token = graphics();
+        {
+            // A 2 x 4 bitmap tagged as rotated 90 degrees (orientation 6).
+            let mut bmp = null_mut();
+            assert_eq!(gp::GdipCreateBitmapFromScan0(2, 4, 0, 0x26200a, null(), &mut bmp), 0);
+            let mut value = 6u16;
+            let item = gp::PropertyItem {
+                id: gp::PropertyTagOrientation,
+                length: 2,
+                r#type: 3,
+                value: (&mut value as *mut u16).cast(),
+            };
+            assert_eq!(gp::GdipSetPropertyItem(bmp.cast(), &item), 0);
+            assert_eq!(Image::orientation(bmp.cast()), 1);
+            assert_eq!(gp::GdipImageRotateFlip(bmp.cast(), 1), 0);
+            let (mut w, mut h) = (0, 0);
+            gp::GdipGetImageWidth(bmp.cast(), &mut w);
+            gp::GdipGetImageHeight(bmp.cast(), &mut h);
+            assert_eq!((w, h), (4, 2));
+            gp::GdipDisposeImage(bmp.cast());
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// From a small picture on the home screen to the editor, and back.
+#[test]
+#[ignore = "opens the window for a moment"]
+fn opens_a_recent_capture() {
+    unsafe {
+        let token = graphics();
+        {
+            let hwnd = hidden_window();
+            let mut a = home_app(hwnd);
+            let dir = std::env::temp_dir().join(format!("suite-print-shots-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            (a.hwnd, a.cfg.dir, a.cfg.shots) = (hwnd, dir.clone(), dir.clone());
+            let mut shot = Surface::new(1920, 1080).unwrap();
+            fill(shot.dc, R(0, 0, 1920, 1080), 0x186363);
+            shot.pixels()[0] = 0;
+            assert!(shot.save(&dir.join("a.png")));
+            let wait = |a: &mut App, n: usize| {
+                let begun = std::time::Instant::now();
+                while a.recent.as_ref().is_none_or(|r| r.len() != n) {
+                    a.event(recent::READY, 0, 0);
+                    assert!(begun.elapsed().as_secs() < 5, "{n} pictures");
+                    Sleep(10);
+                }
+            };
+            a.settings();
+            wait(&mut a, 1);
+            let panel = Surface::new(a.size.0, a.size.1).unwrap();
+            ui::paint(&mut a, panel.dc);
+            assert!(a.hits.iter().any(|h| h.0 == recent::SHOT));
+            a.action(recent::SHOT);
+            assert!(a.mode == Mode::Editor);
+            let doc = a.doc.as_ref().unwrap();
+            assert_eq!((doc.base.w, doc.base.h, doc.dirty), (1920, 1080, false));
+            assert_eq!(pixel(&doc.base, 960, 540), 0x186363);
+            // Untouched, it closes without a question and goes home.
+            a.close();
+            assert!(a.dialog.is_none() && a.doc.is_none() && a.mode == Mode::Settings);
+            assert!(IsWindowVisible(hwnd) != 0);
+            // Deleted meanwhile: it stays home and the picture goes away.
+            fs::remove_file(dir.join("a.png")).unwrap();
+            a.action(recent::SHOT);
+            assert!(a.mode == Mode::Settings && a.doc.is_none());
+            wait(&mut a, 0);
+            DestroyWindow(hwnd);
+            fs::remove_dir_all(&dir).unwrap();
         }
         gp::GdiplusShutdown(token);
     }

@@ -103,8 +103,8 @@ impl Ui {
         let up = card.1 < p.anchor.1;
         let middle = (p.anchor.0 + p.anchor.2 / 2 - card.0) as f32 / card.2 as f32;
         let origin = (middle.clamp(0., 1.), if up { 1. } else { 0. });
-        round_argb(dc, R(card.0, card.1 + self.u(3), card.2, card.3), self.u(16), 0x5000_0000, 0);
-        round_argb(dc, card, self.u(16), 0xff00_0000 | PANEL, EDGE);
+        round_argb(dc, R(card.0, card.1 + self.u(3), card.2, card.3), self.u(PANEL_RADIUS), 0x5000_0000, 0);
+        round_argb(dc, card, self.u(PANEL_RADIUS), 0xff00_0000 | PANEL, EDGE);
         self.hits.clear();
         self.hits.push((FONT_CARD, card));
         let at = |ui: &Ui, x: i32, y: i32, w: i32, h: i32| {
@@ -156,7 +156,7 @@ impl Ui {
             let k = self.scale as f32;
             let top = list.1 as f32 + (y - offset) * k;
             let pill = (list.0 as f32, top, row_w as f32 * k, ROW_H as f32 * k);
-            self.blob(pill, self.u(9) as f32, 0xff00_0000 | ACCENT);
+            glass(dc, pill, self.u(KEY_RADIUS) as f32, 0xff00_0000 | ACCENT);
         }
         let first = (offset / ROW_H as f32) as usize;
         for (i, &n) in p.view.iter().enumerate().skip(first).take(rows as usize + 1) {
@@ -179,7 +179,7 @@ impl Ui {
             }
             let alpha = if hover && !on { 0xff00_0000 } else { 0 };
             let back = self.stage.motion.color((Part::Fill, id), alpha | CONTROL, 80.);
-            round_argb(dc, r, self.u(9), back, 0);
+            round_argb(dc, r, self.u(KEY_RADIUS), back, 0);
             let ink = self.ink(Part::Ink, id, if on || hover { FG } else { SOFT });
             let name = R(r.0 + self.u(12), r.1, r.2 - self.u(48), r.3);
             let back = if on { ACCENT } else if hover { CONTROL } else { PANEL };
@@ -226,7 +226,7 @@ impl Ui {
             let id = FONT_STYLE + i;
             let ink = self.surface_btn(id, r, if on[i] { Look::On } else { Look::Normal });
             let (weight, k) = (if i == 0 { 800 } else { 600 }, |n| (i == n) as u32);
-            let face = ["Inter SemiBold", "Inter ExtraBold"][(i == 0) as usize];
+            let face = ["Montserrat SemiBold", "Montserrat ExtraBold"][(i == 0) as usize];
             let f = CreateFontW(
                 -self.u(17), 0, 0, 0, weight, k(1), k(2), k(3), 1, 0, 0, 5, 0, wide(face).as_ptr(),
             );
@@ -408,6 +408,8 @@ impl App {
         let Some(d) = self.doc.as_ref() else { return };
         let mut f = d.font;
         f.lfHeight = -self.unit(20);
+        // Grey smoothing, like the rest of the interface.
+        f.lfQuality = 4;
         let old = std::mem::replace(&mut self.input_font, CreateFontIndirectW(&f));
         SendMessageW(self.input, WM_SETFONT, self.input_font as usize, 1);
         if !old.is_null() {

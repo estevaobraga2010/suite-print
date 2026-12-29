@@ -9,7 +9,7 @@ pub const WORDS: &[[&str; 5]] = &[
     [
         "Capture shortcut",
         "Atalho de captura",
-        "Сочетание клавиш для снимка",
+        "Клавиши для снимка",
         "截图快捷键",
         "撮影用ショートカット",
     ],

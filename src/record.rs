@@ -688,6 +688,9 @@ struct Recording {
 impl Recording {
     fn new(cfg: &Config) -> Res<Self> {
         let path = filename(cfg, false).with_extension("ts");
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(err)?;
+        }
         let writer =
             BufWriter::with_capacity(256 * 1024, fs::File::create_new(&path).map_err(err)?);
         Ok(Self {
@@ -698,6 +701,9 @@ impl Recording {
     }
 }
 fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>) -> Res<PathBuf> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(err)?;
+    }
     let mp4 = path.with_extension("mp4");
     let tmp = mp4.with_extension("partial.mp4");
     let mut cmd = command(ff);
@@ -762,18 +768,62 @@ fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>) -> Res<PathBuf> {
     Ok(mp4)
 }
 
+/// `Video-YYYY-MM-DD_HH-MM-SS-mmm.ts`, as `filename` writes it.
+fn left_by_crash(name: &str) -> bool {
+    const SHAPE: &[u8] = b"Video-####-##-##_##-##-##-###.ts";
+    let b = name.as_bytes();
+    b.len() == SHAPE.len()
+        && b.iter().zip(SHAPE).all(|(&c, &s)| match s {
+            b'#' => c.is_ascii_digit(),
+            _ => c == s,
+        })
+}
+/// Finishes the `.ts` files a crash or power cut left behind. The folder is listed
+/// now, before any recording can start, so a new file is never taken for one.
+pub fn recover(ff: PathBuf, folder: PathBuf) {
+    let Ok(entries) = fs::read_dir(&folder) else {
+        return;
+    };
+    let found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(left_by_crash)
+                && p.is_file()
+                && fs::metadata(p).is_ok_and(|m| m.len() > 0)
+                && !p.with_extension("mp4").exists()
+        })
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    // A failed export leaves its .ts in place.
+    thread::spawn(move || {
+        for path in found {
+            // Cut off halfway, it would make FFmpeg refuse to write again.
+            let _ = fs::remove_file(path.with_extension("partial.mp4"));
+            let _ = export(&ff, path, None);
+        }
+    });
+}
 fn finish(
     mut rec: Recording,
     cfg: &Config,
     workers: &mut Vec<JoinHandle<()>>,
     notify: &Sender<Event>,
 ) -> Res<()> {
-    rec.writer.flush().map_err(err)?;
-    drop(rec.writer);
+    // Cancelled before the first frame: nothing to keep.
     if !rec.started {
+        drop(rec.writer);
         let _ = fs::remove_file(rec.path);
-        return Err("Aguarde o primeiro quadro do vídeo.".into());
+        return Ok(());
     }
+    rec.writer
+        .flush()
+        .map_err(|e| format!("{e} • original: {}", rec.path.display()))?;
+    drop(rec.writer);
     let tx = notify.clone();
     let ff = cfg.ff.clone();
     workers.push(thread::spawn(move || {
@@ -829,6 +879,7 @@ fn run(
             Ok(e) => e,
             Err(e) => break Err(e),
         };
+        let opened = Instant::now();
         let mut last = Instant::now();
         let mut stopping = None;
         let mut changed = false;
@@ -957,12 +1008,16 @@ fn run(
         if stopping.is_some() {
             break 'session Ok(());
         }
-        if changed || screen() != size || ready && retries < 2 && !why.starts_with("WASAPI") {
+        // A long-lived encoder means the trouble is over: start counting again.
+        if opened.elapsed() >= Duration::from_secs(20) {
+            retries = 0;
+        }
+        if changed || screen() != size || ready && retries < 5 && !why.starts_with("WASAPI") {
             retries += 1;
             if retries > 10 {
                 break Err(why);
             }
-            thread::sleep(Duration::from_millis(180));
+            thread::sleep(Duration::from_millis((180 * retries).min(1500) as u64));
             size = screen();
             ring.partial.clear();
             ring.pat.clear();
@@ -985,9 +1040,8 @@ fn run(
     };
     if let Some(f) = out {
         if let Err(e) = finish(f, &cfg, &mut workers, &notify) {
-            if result.is_ok() {
-                let _ = notify.send(Event::Fail(e));
-            }
+            // It names the kept file, so it goes out even when the session failed too.
+            let _ = notify.send(Event::Fail(e));
         }
     }
     for j in workers {
@@ -1010,6 +1064,46 @@ pub fn alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A power cut in the middle of a recording: cut file, half-written MP4.
+    #[test]
+    fn crash_recovery_makes_the_video() {
+        let ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
+        let dir = std::env::temp_dir().join(format!("suite-print-recover-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ts = dir.join("Video-2026-12-28_18-36-05-123.ts");
+        let made = command(&ff)
+            .args(["-f", "lavfi", "-i", "testsrc=size=320x180:rate=30", "-f", "lavfi", "-i", "sine", "-t", "3"])
+            .args(["-c:v", "libopenh264", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "mpegts"])
+            .arg(&ts)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let all = fs::read(&ts).unwrap();
+        fs::write(&ts, &all[..all.len() * 2 / 3]).unwrap();
+        fs::write(ts.with_extension("partial.mp4"), b"half").unwrap();
+        let other = dir.join("aula.ts");
+        fs::write(&other, b"not ours").unwrap();
+        recover(ff, dir.clone());
+        let begun = Instant::now();
+        while ts.exists() && begun.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(fs::metadata(ts.with_extension("mp4")).unwrap().len() > 5000);
+        assert!(!ts.exists() && !ts.with_extension("partial.mp4").exists() && other.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn crash_recovery_names() {
+        assert!(left_by_crash("Video-2026-12-28_18-36-05-123.ts"));
+        assert!(!left_by_crash("Clip-2026-12-28_18-36-05-123.ts"));
+        assert!(!left_by_crash("Video-2026-12-28_18-36-05-12a.ts"));
+        assert!(!left_by_crash("Video-2026-12-28_18-36-05-123.mp4"));
+        assert!(!left_by_crash("Video-2026-12-28_18-36-05-123.ts.bak"));
+        assert!(!left_by_crash("Video-2026-12-28_18-36-05-1234.ts"));
+    }
     #[test]
     fn config_compat_and_estimate() {
         assert_eq!(

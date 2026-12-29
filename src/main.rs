@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
     rc::Rc,
+    sync::Arc,
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -23,11 +24,13 @@ mod editor;
 mod gpu;
 mod mic;
 mod motion;
+mod recent;
 mod record;
 mod specimen;
 mod sprite;
 mod strings;
 mod surface;
+mod text;
 use editor::*;
 use sprite::Image;
 use motion::{Motion, Part};
@@ -52,8 +55,6 @@ enum Mode {
 /// A click shorter than this still shows the button going down and up.
 const PRESS_MS: u64 = 90;
 const MOUSE_LEFT: u32 = 0x02a3; // WM_MOUSELEAVE
-const HELP_BASE: usize = 800;
-const HELP_LAST: usize = 810;
 const DIALOG_OK: usize = 900;
 const DIALOG_CANCEL: usize = 901;
 /// Messages in the corner; a click sends them away.
@@ -78,6 +79,8 @@ const ERASER: usize = 60;
 const SMOOTHING: usize = 61;
 const RUBBER: usize = 62;
 const SPLIT: usize = 63;
+/// Full screen of the editor, also F11.
+const FULL: usize = 64;
 /// Size of the brush or eraser: the slider, and one step less or more.
 const SIZE_BAR: usize = 33;
 const SIZE_LESS: usize = 32;
@@ -85,54 +88,6 @@ const SIZE_MORE: usize = 34;
 const FONT_SIZES: [i32; 20] = [
     8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 120, 160, 200, 300,
 ];
-fn help_info(idx: usize) -> (&'static str, &'static str) {
-    match idx {
-        0 => (
-            "Resolução",
-            "Tamanho da imagem do vídeo.\n1080p é o padrão mais equilibrado. 2K e 4K deixam a imagem mais nítida, mas ocupam mais espaço e exigem mais do PC.",
-        ),
-        1 => (
-            "Quadros por segundo (FPS)",
-            "Define a fluidez do vídeo.\n60 FPS deixa movimentos rápidos (como jogos de tiro) bem mais suaves. 30 FPS gera arquivos menores e é mais leve.",
-        ),
-        2 => (
-            "Bitrate (qualidade)",
-            "É a quantidade de dados gravada a cada segundo.\nQuanto maior o número (ex.: 18 ou 24 Mb/s), mais nítido fica o vídeo em cenas com muito movimento — porém o arquivo fica maior.",
-        ),
-        3 => (
-            "Formato do vídeo (codec)",
-            "Os vídeos são gravados em H.264, que abre em praticamente qualquer reprodutor, site ou no Discord.\nO aplicativo reconhece a sua placa de vídeo e usa o codificador dela: NVENC (NVIDIA), AMF (AMD) ou Quick Sync (Intel). Se nenhum funcionar, usa o processador (CPU), o que pesa mais no jogo.",
-        ),
-        4 => (
-            "Modo de taxa (VBR / CBR)",
-            "VBR (recomendado) ajusta a qualidade sozinho conforme a cena, parecido com o ShadowPlay.\nCBR mantém sempre a mesma taxa fixa do início ao fim.",
-        ),
-        5 => (
-            "Fonte de áudio",
-            "Desktop inteiro grava todo o som que sai no PC (jogo, Discord, música).\nSó o jogo isola apenas o áudio do aplicativo escolhido.",
-        ),
-        6 => (
-            "Duração do replay",
-            "Quantos segundos ficam guardados na memória enquanto o Replay está ligado.\nAo apertar o atalho de Clipe, esse trecho é salvo em MP4 na hora.",
-        ),
-        7 => (
-            "Atalho de captura",
-            "Combinação de teclas global para tirar print da tela de qualquer janela ou jogo, mesmo com o Suite Print minimizado na bandeja.",
-        ),
-        8 => (
-            "Temporizador",
-            "Espera alguns segundos antes de tirar o print.\nÚtil quando você precisa abrir um menu ou posicionar o mouse antes da captura.",
-        ),
-        10 => (
-            "Microfone",
-            "Clique no microfone para ligar ou mutar, inclusive durante a gravação e o replay. A barra mostra se a sua voz está chegando.\nMutado, o Suite Print fecha o microfone e não escuta nada.",
-        ),
-        _ => (
-            "Selecionar área dentro do jogo",
-            "Ligado: o atalho congela a imagem do jogo para você arrastar e escolher a área. Depois, o editor abre.\nDesligado: o print da tela inteira vai direto para a pasta Capturas, sem tirar você do jogo.",
-        ),
-    }
-}
 pub struct Popup {
     pub target: usize,
     pub items: Vec<(usize, String)>,
@@ -160,6 +115,8 @@ struct App {
     cfg: Prefs,
     mode: Mode,
     scale: f64,
+    /// Scale of a home window of the usual size.
+    base: f64,
     size: P,
     mouse: P,
     hits: Vec<(usize, R)>,
@@ -177,6 +134,8 @@ struct App {
     anchor: Option<P>,
     doc: Option<Doc>,
     pan: Option<(P, P)>,
+    /// The window as it was before the editor took the whole monitor.
+    full: Option<Restore>,
     /// Drawing tool pressed over something, or beside the selected one: a click
     /// selects or lets go, a drag draws.
     press: Option<P>,
@@ -198,10 +157,31 @@ struct App {
     stage: ui::Stage,
     /// The level of the microphone is being refreshed.
     meter: bool,
+    /// Chosen tab of the home screen, kept while the app runs.
+    tab: usize,
+    /// The window carries the home screen: its size and place are worth keeping.
+    home_window: bool,
+    home: Option<Home>,
+    /// The latest captures; `None` until the folder has been read once.
+    recent: Option<Vec<Arc<recent::Shot>>>,
+}
+/// Size and place of the home screen, to come back to after a capture.
+struct Home {
+    placement: WINDOWPLACEMENT,
+    maximized: bool,
+}
+/// Smallest client area of the home screen, in logical units.
+const HOME_MIN: (i32, i32) = (900, 640);
+/// What full screen replaces.
+struct Restore {
+    style: isize,
+    placement: WINDOWPLACEMENT,
+    /// A window snapped to a side is not where its placement says.
+    bounds: RECT,
 }
 /// Controls that open a menu react on press; everything else on release.
 fn opens_menu(id: usize) -> bool {
-    matches!(id, SIZE | RATE | GAME | LENGTH | MICS | KEY_MENU | TEXT_SIZE | SMOOTHING | RUBBER | 8 | 10 | 31 | 35)
+    matches!(id, ASK_GAME | SIZE | RATE | GAME | LENGTH | MICS | KEY_MENU | TEXT_SIZE | SMOOTHING | RUBBER | 31 | 35)
 }
 /// Windows setting "animate controls and elements inside windows".
 unsafe fn reduced_motion() -> bool {
@@ -221,6 +201,7 @@ impl App {
             cfg,
             mode: Mode::Settings,
             scale: 1.,
+            base: 1.,
             size: (0, 0),
             mouse: (-1, -1),
             hits: vec![],
@@ -236,6 +217,7 @@ impl App {
             anchor: None,
             doc: None,
             pan: None,
+            full: None,
             press: None,
             grip: 0.,
             input: null_mut(),
@@ -252,6 +234,10 @@ impl App {
             tapped: None,
             stage: ui::Stage::new(Motion::new(hwnd.is_null())),
             meter: false,
+            tab: 0,
+            home_window: false,
+            home: None,
+            recent: None,
         };
         a.stage.motion.reduced = reduced_motion();
         if !hwnd.is_null() {
@@ -346,20 +332,16 @@ impl App {
     }
     unsafe fn layout(&mut self, b: R) {
         let hwnd = self.hwnd;
+        self.keep_home();
+        // Every screen starts from a normal window: style and bounds are set below.
+        self.full = None;
         let selecting = self.mode == Mode::Selection;
         let editing = self.mode == Mode::Editor;
+        let home = self.mode == Mode::Settings;
         let style = if selecting {
             WS_POPUP
         } else {
-            WS_CAPTION
-                | WS_SYSMENU
-                | WS_MINIMIZEBOX
-                | WS_CLIPCHILDREN
-                | if editing {
-                    WS_MAXIMIZEBOX | WS_THICKFRAME
-                } else {
-                    0
-                }
+            WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN | WS_MAXIMIZEBOX | WS_THICKFRAME
         };
         if IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
@@ -376,10 +358,14 @@ impl App {
         );
         let mut bounds = b;
         let dpi = GetDpiForSystem() as f64 / 96.;
+        // The home screen has a compact layout, so its text stays at full size on
+        // smaller screens.
+        let (least_w, least_h) = if editing { (900, 500) } else { HOME_MIN };
         self.scale = dpi
-            .min((b.2 - 36) as f64 / if editing { 900. } else { ui::W as f64 })
-            .min((b.3 - 88) as f64 / if editing { 500. } else { ui::H as f64 })
+            .min((b.2 - 36) as f64 / least_w as f64)
+            .min((b.3 - 88) as f64 / least_h as f64)
             .max(0.5);
+        self.base = self.scale;
         if !selecting {
             let mut mi: MONITORINFO = zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as _;
@@ -391,7 +377,7 @@ impl App {
                     self.unit(790).min(work.3 - 88),
                 )
             } else {
-                (self.unit(ui::W), self.unit(ui::H))
+                (self.unit(ui::W).min(work.2 - 16), self.unit(ui::H).min(work.3 - 48))
             };
             let mut rc = R(0, 0, cw, ch).win();
             AdjustWindowRectEx(&mut rc, style, 0, 0);
@@ -414,7 +400,19 @@ impl App {
         );
         let corner = if selecting { 1i32 } else { 2 };
         DwmSetWindowAttribute(hwnd, 33, (&corner as *const i32).cast(), 4);
-        SetWindowPos(
+        // Back from a capture, the home screen is where and how it was left.
+        let kept = self.home.as_ref().filter(|_| home).map(|h| {
+            let mut p = h.placement;
+            p.showCmd = if h.maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL } as _;
+            p
+        });
+        self.home_window = home;
+        if let Some(p) = kept {
+            let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            SetWindowPlacement(hwnd, &p);
+        } else {
+            SetWindowPos(
             hwnd,
             if selecting {
                 HWND_TOPMOST
@@ -426,7 +424,8 @@ impl App {
             bounds.2,
             bounds.3,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-        );
+            );
+        }
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
         self.measure();
@@ -435,13 +434,38 @@ impl App {
             PostMessageW(hwnd, WM_APP + 3, 0, 0);
         }
     }
+    /// Remembers the home window before another screen takes it.
+    unsafe fn keep_home(&mut self) {
+        if !self.home_window {
+            return;
+        }
+        let hwnd = self.hwnd;
+        // In full screen, what counts is the window it will go back to.
+        let (placement, maximized) = if let Some(was) = &self.full {
+            (was.placement, was.style & WS_MAXIMIZE as isize != 0)
+        } else {
+            let mut p: WINDOWPLACEMENT = zeroed();
+            p.length = size_of::<WINDOWPLACEMENT>() as _;
+            if GetWindowPlacement(hwnd, &mut p) == 0 {
+                return;
+            }
+            let hidden_max = IsIconic(hwnd) != 0 && p.flags & WPF_RESTORETOMAXIMIZED != 0;
+            (p, IsZoomed(hwnd) != 0 || hidden_max)
+        };
+        self.home = Some(Home { placement, maximized });
+    }
     unsafe fn measure(&mut self) {
         let mut rc = zeroed();
         GetClientRect(self.hwnd, &mut rc);
         self.size = (rc.right, rc.bottom);
+        if self.mode == Mode::Settings && self.size.0 > 0 {
+            self.scale = ui::zoom(self.size, self.base);
+        }
         if self.mode == Mode::Editor {
             self.scale = (GetDpiForSystem() as f64 / 96.)
-                .min(self.size.0 as f64 / 890.)
+                // Both bars fit themselves down to 680, so the text of the smallest
+                // window stays at its real size.
+                .min(self.size.0 as f64 / 680.)
                 .min(self.size.1 as f64 / 390.)
                 .max(0.45);
             if !self.input.is_null() {
@@ -456,9 +480,100 @@ impl App {
             }
         }
     }
+    /// Covers the whole monitor without a title bar, or goes back.
+    unsafe fn toggle_full(&mut self) {
+        if self.full.is_some() {
+            self.leave_full();
+            return;
+        }
+        let hwnd = self.hwnd;
+        if self.mode == Mode::Selection || IsIconic(hwnd) != 0 {
+            return;
+        }
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as _;
+        let mut was: Restore = zeroed();
+        was.placement.length = size_of::<WINDOWPLACEMENT>() as _;
+        was.style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        if GetWindowPlacement(hwnd, &mut was.placement) == 0
+            || GetWindowRect(hwnd, &mut was.bounds) == 0
+            || GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) == 0
+        {
+            return;
+        }
+        let strip = WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, was.style & !(strip as isize) | WS_POPUP as isize);
+        self.full = Some(was);
+        let m = rect(mi.rcMonitor);
+        SetWindowPos(hwnd, HWND_TOP, m.0, m.1, m.2, m.3, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        self.resized();
+    }
+    /// Back to the window as it was, maximized or not.
+    unsafe fn leave_full(&mut self) {
+        let Some(mut was) = self.full.take() else { return };
+        let hwnd = self.hwnd;
+        let shown = IsWindowVisible(hwnd) != 0;
+        let maximized = was.style & WS_MAXIMIZE as isize != 0;
+        // The placement maximizes by itself, and only if the style does not claim it.
+        let visible = if shown { WS_VISIBLE as isize } else { 0 };
+        let style = was.style & !((WS_MAXIMIZE | WS_VISIBLE) as isize) | visible;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        // Minimized: stay minimized and do not resize over the game.
+        let iconic = IsIconic(hwnd) != 0;
+        if iconic {
+            was.placement.showCmd = SW_SHOWMINNOACTIVE as _;
+        } else if !shown {
+            was.placement.showCmd = SW_HIDE as _;
+        }
+        SetWindowPlacement(hwnd, &was.placement);
+        let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER;
+        if iconic {
+            // Keep the minimized size.
+        } else if maximized {
+            SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
+        } else {
+            let b = rect(was.bounds);
+            SetWindowPos(hwnd, null_mut(), b.0, b.1, b.2, b.3, flags);
+        }
+        self.resized();
+    }
+    /// The window changed size from inside an event, where WM_SIZE cannot reach us.
+    unsafe fn resized(&mut self) {
+        // The button moved away from under the mouse.
+        self.mouse = (-1, -1);
+        self.stage.motion.tooltip(None);
+        self.measure();
+        self.redraw();
+    }
     unsafe fn settings(&mut self) {
+        // Already on screen: asking again only brings it forward.
+        let shown = IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0;
+        if self.mode == Mode::Settings && self.home_window && shown {
+            SetForegroundWindow(self.hwnd);
+            self.redraw();
+            return;
+        }
         self.mode = Mode::Settings;
         self.layout(capture::monitor(self.hwnd));
+        self.look_again();
+    }
+    /// The folder may have changed: brings the pictures of the home up to date.
+    fn look_again(&self) {
+        recent::refresh(self.hwnd, self.cfg.shots.clone(), self.recent.clone().unwrap_or_default());
+    }
+    /// Opens one of the latest captures in the editor.
+    unsafe fn open_recent(&mut self, i: usize) {
+        let Some(path) = self.recent.as_ref().and_then(|r| r.get(i)).map(|s| s.path.clone()) else { return };
+        let Some(mut doc) = recent::whole(&path).and_then(|s| Doc::new(s)) else {
+            // Moved or deleted meanwhile.
+            self.shake(recent::SHOT + i);
+            self.look_again();
+            return;
+        };
+        // The file is already on disk.
+        doc.dirty = false;
+        self.restore = true;
+        self.edit(doc, capture::monitor(self.hwnd));
     }
     unsafe fn request(&mut self, manual: bool) {
         if self.mode != Mode::Settings || self.waiting {
@@ -566,6 +681,9 @@ impl App {
         mi.cbSize = size_of::<MONITORINFO>() as _;
         GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi);
         self.shot = None;
+        self.edit(doc, rect(mi.rcMonitor));
+    }
+    unsafe fn edit(&mut self, doc: Doc, monitor: R) {
         self.stage.clear();
         self.doc = Some(doc);
         if let Some(d) = self.doc.as_mut() {
@@ -573,7 +691,7 @@ impl App {
         }
         self.mode = Mode::Editor;
         self.notice.clear();
-        self.layout(rect(mi.rcMonitor));
+        self.layout(monitor);
     }
     unsafe fn open_popup(&mut self, target: usize, items: Vec<(usize, String)>, active: usize) {
         let anchor = self
@@ -610,16 +728,21 @@ impl App {
         };
         match p.target {
             SIZE | RATE | GAME | LENGTH => {
+                let waiting = self.studio.ask;
                 self.studio.apply_menu(p.target, chosen, self.hwnd, &self.cfg);
+                // A game was picked for a request that was waiting for one.
+                if p.target == GAME && chosen != 1 {
+                    self.resume(waiting);
+                }
+            }
+            ASK_GAME => {
+                let waiting = self.studio.ask;
+                self.studio.apply_menu(GAME, chosen, self.hwnd, &self.cfg);
+                self.resume(waiting);
             }
             MICS => {
                 self.studio.mic.choose(chosen);
                 self.persist("mic.txt", &self.studio.mic.prefs());
-            }
-            8 => self.key = chosen as u32,
-            10 => {
-                self.cfg.delay = (chosen - 1) as u32;
-                self.persist("delay.txt", &self.cfg.delay.to_string());
             }
             KEY_MENU => {
                 if let Some(d) = self.studio.hot.draft.as_mut() {
@@ -665,6 +788,7 @@ impl App {
         self.pan = None;
         self.mode = Mode::Settings;
         ShowWindow(self.hwnd, SW_HIDE);
+        self.full = None;
         if show {
             self.settings()
         }
@@ -708,6 +832,7 @@ impl App {
             self.end_text(false);
             return;
         }
+        self.leave_full();
         if self.doc.as_ref().is_some_and(|d| d.dirty) {
             let discard = match self.cfg.lang {
                 0 => "Close without saving",
@@ -739,6 +864,8 @@ impl App {
             WS_CHILD
                 | WS_VISIBLE
                 | ES_MULTILINE as u32
+                // One line that scrolls, as it is saved; Enter still breaks lines.
+                | ES_AUTOHSCROLL as u32
                 | ES_AUTOVSCROLL as u32
                 | ES_WANTRETURN as u32,
             0,
@@ -821,18 +948,13 @@ impl App {
         let mut pt = zeroed();
         GetCursorPos(&mut pt);
         let p = (pt.x, pt.y);
-        if (HELP_BASE..=HELP_LAST).contains(&id) {
-            let (title, body) = help_info(id - HELP_BASE);
-            self.close_popup();
-            self.dialog = Some(Dialog {
-                title: title.into(),
-                body: body.into(),
-                confirm: "Entendi".into(),
-                cancel: None,
-                kind: DialogKind::Info,
-            });
-            self.redraw();
+        if id == FULL && self.input.is_null() {
+            self.toggle_full();
             return;
+        }
+        // Saving goes back to a normal window, where its dialog belongs.
+        if id == 27 {
+            self.leave_full();
         }
         if id == DIALOG_OK {
             self.confirm_dialog();
@@ -856,7 +978,13 @@ impl App {
         }
         if self.mode == Mode::Settings {
             match id {
-                EDIT_KEY..=EDIT_LAST => self.studio.hot.begin(id - EDIT_KEY),
+                EDIT_KEY..=EDIT_LAST => self.begin_key(id - EDIT_KEY),
+                ROW_KEY..=ROW_LAST => self.begin_key(id - ROW_KEY),
+                _ if (ui::TAB..ui::TAB + ui::TABS).contains(&id) => self.choose_tab(id - ui::TAB),
+                _ if (ui::DELAY..ui::DELAY + ui::DELAYS.len()).contains(&id) => {
+                    self.cfg.delay = ui::DELAYS[id - ui::DELAY];
+                    self.persist("delay.txt", &self.cfg.delay.to_string());
+                }
                 KEY_CTRL..=KEY_SAVE => {
                     self.edit_key(id, p);
                     return;
@@ -874,6 +1002,28 @@ impl App {
                     self.studio.mic.on ^= true;
                     self.persist("mic.txt", &self.studio.mic.prefs());
                 }
+                ASK_GAME => {
+                    // The game in focus is no answer here: this window has it.
+                    let items: Vec<_> = self.studio.menu_data(GAME).map_or(vec![], |m| m.0).into_iter().skip(1).collect();
+                    if items.is_empty() {
+                        self.shake(ASK_GAME);
+                    } else {
+                        self.open_popup(ASK_GAME, items, 0);
+                        return;
+                    }
+                }
+                ASK_ALL => {
+                    let waiting = self.studio.ask;
+                    if self.studio.cfg.game {
+                        self.studio.invoke(AUDIO, hwnd, p, &self.cfg, false);
+                    }
+                    self.resume(waiting);
+                }
+                ASK_NO => {
+                    self.studio.ask = None;
+                    self.studio.note.clear();
+                    self.studio.bad = false;
+                }
                 MICS => {
                     let first = self.studio.s(42);
                     let (items, active) = self.studio.mic.menu(first);
@@ -890,50 +1040,15 @@ impl App {
                         self.shake(id);
                     }
                 }
-                1 | 2 | 4 => self.mods ^= id as u32,
-                8 => {
-                    let items: Vec<_> = keys()
-                        .into_iter()
-                        .map(|k| (k as usize, key_name(k)))
-                        .collect();
-                    let active = self.key as usize;
-                    self.open_popup(8, items, active);
-                    return;
-                }
-                9 => {
-                    self.apply(true);
-                    if self.error {
-                        self.shake(9);
-                    } else {
-                        self.done(9);
-                    }
-                }
-                10 => {
-                    let items: Vec<_> = [0, 3, 5, 10]
-                        .into_iter()
-                        .map(|n| {
-                            (
-                                n + 1,
-                                if n == 0 {
-                                    self.cfg.s(61).into()
-                                } else {
-                                    format!("{n} s")
-                                },
-                            )
-                        })
-                        .collect();
-                    let active = self.cfg.delay as usize + 1;
-                    self.open_popup(10, items, active);
-                    return;
-                }
                 11 => {
                     self.cfg.quick = !self.cfg.quick;
                     self.persist("quick-save.txt", if self.cfg.quick { "1" } else { "" });
                 }
-                12 => {
-                    ShowWindow(hwnd, SW_HIDE);
-                }
                 13 => self.request(true),
+                recent::SHOT..recent::SHOT_END => {
+                    self.open_recent(id - recent::SHOT);
+                    return;
+                }
                 49 => {
                     if let Err(e) = fs::create_dir_all(&self.cfg.shots) {
                         self.warn(&e.to_string());
@@ -961,7 +1076,6 @@ impl App {
             }
             return;
         }
-        let area = self.area();
         let Some(d) = self.doc.as_mut() else { return };
         self.notice.clear();
         match id {
@@ -1061,11 +1175,8 @@ impl App {
                 return;
             }
             REMOVE => d.remove(),
-            36 | 38 => d.zoom_at((area.0 + area.2 / 2, area.1 + area.3 / 2), area, id == 38),
-            37 => {
-                d.zoom = 1.;
-                d.pan = (0, 0);
-            }
+            36 | 38 => d.zoom_by(if id == 38 { 1. } else { -1. }),
+            37 => d.zoom_to(1.),
             _ => {}
         }
         self.redraw();
@@ -1188,7 +1299,7 @@ impl App {
         d.grain = d.base.w as f32 / v.2 as f32;
         match msg {
             WM_RBUTTONDOWN if area.inside(p) => {
-                self.pan = Some((p, d.pan));
+                self.pan = Some((p, d.offset(area)));
                 SetCapture(self.hwnd);
             }
             WM_RBUTTONUP => {
@@ -1272,6 +1383,19 @@ impl App {
             _ => IDC_ARROW,
         }
     }
+    /// Turns on what was waiting for the sound to be chosen.
+    unsafe fn resume(&mut self, waiting: Option<usize>) {
+        if let Some(id) = waiting {
+            self.studio.invoke(id, self.hwnd, (0, 0), &self.cfg, false);
+        }
+    }
+    unsafe fn choose_tab(&mut self, tab: usize) {
+        if tab != self.tab {
+            self.tab = tab;
+            self.stage.motion.kick((Part::Tab, 0), 140.);
+            self.redraw();
+        }
+    }
     unsafe fn keyboard(&mut self, key: usize) {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         if self.popup.is_some() {
@@ -1299,7 +1423,25 @@ impl App {
             }
             return;
         }
-        if key == 27 {
+        // A drag or a held slider owns the keys until it ends.
+        let dragging = self.pressed != 0
+            || self.doc.as_ref().is_some_and(|d| d.drag.is_some() || d.sizing.is_some());
+        const F11: usize = VK_F11 as usize;
+        // Only with the window focused: it is never a global shortcut.
+        if key == F11 && self.mode != Mode::Selection {
+            let busy = self.pressed != 0
+                || self.pan.is_some()
+                || self.press.is_some()
+                || self.doc.as_ref().is_some_and(|d| d.drag.is_some());
+            if !busy {
+                self.toggle_full();
+            }
+        } else if key == 27 && self.full.is_some() {
+            self.leave_full();
+        } else if self.mode == Mode::Settings && (key == VK_TAB as usize && ctrl || key == VK_LEFT as usize || key == VK_RIGHT as usize) {
+            let back = key == VK_LEFT as usize || key == VK_TAB as usize && GetKeyState(VK_SHIFT as i32) < 0;
+            self.choose_tab((self.tab + if back { ui::TABS - 1 } else { 1 }) % ui::TABS);
+        } else if key == 27 {
             if self.doc.as_ref().is_some_and(|d| d.tool == Tool::Image) {
                 self.doc.as_mut().unwrap().set(Tool::Pen);
                 self.redraw();
@@ -1312,7 +1454,7 @@ impl App {
             }
         } else if self.mode == Mode::Selection && key == 32 {
             self.crop(R(0, 0, self.size.0, self.size.1));
-        } else if self.mode == Mode::Editor {
+        } else if self.mode == Mode::Editor && !dragging {
             if ctrl {
                 match key {
                     83 => self.action(27),
@@ -1343,14 +1485,32 @@ impl App {
             }
             WM_CLOSE if self.studio.hot.draft.is_some() => self.edit_key(KEY_CANCEL, (0, 0)),
             WM_CLOSE => self.close(),
+            WM_QUERYENDSESSION => return Some(1),
+            WM_ENDSESSION if w != 0 => self.studio.end(hwnd),
             WM_SIZE => {
                 if w == SIZE_MINIMIZED as usize && self.mode == Mode::Settings {
                     self.studio.hot.draft = None;
                     ShowWindow(hwnd, SW_HIDE);
                 } else if w != SIZE_MINIMIZED as usize {
+                    // A menu would be left where its button was.
+                    if self.mode == Mode::Settings {
+                        self.popup = None;
+                    }
                     self.measure();
                     self.redraw();
                 }
+            }
+            WM_GETMINMAXINFO if self.mode == Mode::Settings && self.full.is_none() => {
+                // From the base: the scale grows with the window.
+                let least = |x: i32| (self.base * x as f64).round() as i32;
+                let mut rc = R(0, 0, least(HOME_MIN.0), least(HOME_MIN.1)).win();
+                AdjustWindowRectEx(&mut rc, GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, 0, 0);
+                let mut mi: MONITORINFO = zeroed();
+                mi.cbSize = size_of::<MONITORINFO>() as _;
+                GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+                let (least, work) = (rect(rc), rect(mi.rcWork));
+                let limits = &mut *(l as *mut MINMAXINFO);
+                limits.ptMinTrackSize = POINT { x: least.2.min(work.2), y: least.3.min(work.3) };
             }
             WM_GETMINMAXINFO if self.mode == Mode::Editor => {
                 let limits = &mut *(l as *mut MINMAXINFO);
@@ -1359,8 +1519,25 @@ impl App {
             WM_DISPLAYCHANGE => {
                 PostMessageW(hwnd, WM_APP + 3, 0, 0);
             }
-            n if n == WM_APP + 3 => self.fit(),
+            n if n == WM_APP + 3 => {
+                // Also posted after a display change: the monitor may be gone.
+                self.leave_full();
+                self.fit();
+            }
             specimen::DRAWN if self.mode == Mode::Editor => self.redraw(),
+            recent::READY => {
+                if let Some(list) = recent::taken() {
+                    self.recent = Some(list);
+                    if self.mode == Mode::Settings && self.tab == 0 {
+                        self.redraw();
+                    }
+                }
+            }
+            // Back from another program, which may have deleted a capture.
+            WM_ACTIVATE if w & 0xffff != 0 && self.mode == Mode::Settings && !self.waiting => {
+                self.look_again();
+                return None;
+            }
             n if n == self.taskbar => {
                 tray(hwnd, NIM_ADD);
                 self.studio.icon(hwnd);
@@ -1439,18 +1616,22 @@ impl App {
             }
             WM_MOUSEWHEEL if self.picker.is_some() => self.picker_wheel((w >> 16) as i16 > 0),
             WM_MOUSEWHEEL if self.mode == Mode::Editor => {
-                let (area, p, closer) = (self.area(), self.mouse, (w >> 16) as i16 > 0);
+                let (area, p, turn) = (self.area(), self.mouse, (w >> 16) as i16);
+                let closer = turn > 0;
                 if self.hit(p) == SIZE_BAR {
                     self.action(if closer { SIZE_MORE } else { SIZE_LESS });
                 } else if !area.inside(p) {
                     self.action(if closer { 38 } else { 36 });
                 } else if self.input.is_null() && self.dialog.is_none() {
                     if let Some(d) = self.doc.as_mut() {
-                        d.zoom_at(p, area, closer);
+                        // Touchpads send fractions of a notch.
+                        d.zoom_by(turn as f64 / 120.);
                     }
                     self.redraw();
                 }
             }
+            // Holding F11 must not flicker in and out.
+            WM_KEYDOWN if w == VK_F11 as usize && l & (1 << 30) != 0 => {}
             WM_KEYDOWN => self.keyboard(w),
             WM_CHAR if self.picker.is_some() => self.picker_type(w),
             WM_SETCURSOR if (l & 0xffff) == HTCLIENT as isize => {
@@ -1489,7 +1670,13 @@ impl App {
                 _ => {}
             },
             ui::PICK if self.mode == Mode::Settings && !self.waiting => match w {
-                REC..=FOLDER | MIC | 49 => self.action(w),
+                REC..=FOLDER | MIC | 49 => {
+                    self.action(w);
+                    // "Game only" with no game asks the question here.
+                    if self.studio.ask.is_some() {
+                        self.settings();
+                    }
+                }
                 4 => self.request(true),
                 6 => self.settings(),
                 7 => self.studio.quit(),
@@ -1512,16 +1699,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
         SetDCBrushColor(dc, bgr(ui::WELL));
         return GetStockObject(DC_BRUSH) as isize;
     }
-    let result = APP.with(|cell| {
-        cell.try_borrow_mut()
-            .ok()
-            .and_then(|mut a| {
-                let app = a.as_mut()?;
-                let result = app.event(msg, w, l);
-                app.listen();
-                app.announce();
-                result
-            })
+    let result = APP.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut a) => {
+            let app = a.as_mut()?;
+            let result = app.event(msg, w, l);
+            app.listen();
+            app.announce();
+            result
+        }
+        // A dialog holds the app: the hotkey must not be lost.
+        Err(_) => {
+            if msg == WM_HOTKEY {
+                busy_hotkey(w);
+            }
+            None
+        }
     });
     if let Some(r) = result {
         return r;
@@ -1666,6 +1858,8 @@ fn main() {
         // Black title bar. Windows 10 ignores this attribute.
         DwmSetWindowAttribute(hwnd, 35, (&0i32 as *const i32).cast(), 4);
         let mut app = App::new(hwnd);
+        // Single instance is already checked above, so no file is in progress.
+        record::recover(app.studio.cfg.ff.clone(), app.studio.cfg.folder.clone());
         tray(hwnd, NIM_ADD);
         app.settings();
         APP.with(|a| *a.borrow_mut() = Some(app));

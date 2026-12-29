@@ -30,6 +30,11 @@ impl Image {
         if gp::GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut im) != 0 {
             return None;
         }
+        // Turn it upright first: width and height must be the shown ones.
+        let turn = Self::orientation(im);
+        if turn != 0 {
+            gp::GdipImageRotateFlip(im, turn);
+        }
         let (mut w, mut h) = (0, 0);
         gp::GdipGetImageWidth(im, &mut w);
         gp::GdipGetImageHeight(im, &mut h);
@@ -53,6 +58,34 @@ impl Image {
             fit: RefCell::new(None),
         };
         image.shrink().then_some(image)
+    }
+    /// The flip or turn that undoes the EXIF orientation tag; 0 when there is none.
+    pub(crate) unsafe fn orientation(im: *mut gp::GpImage) -> i32 {
+        let mut size = 0;
+        if gp::GdipGetPropertyItemSize(im, gp::PropertyTagOrientation, &mut size) != 0 || size < 8 {
+            return 0;
+        }
+        // u64 keeps the buffer aligned for the header that starts it.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        let item = buf.as_mut_ptr().cast::<gp::PropertyItem>();
+        if gp::GdipGetPropertyItem(im, gp::PropertyTagOrientation, size, item) != 0 {
+            return 0;
+        }
+        let item = &*item;
+        // Type 3 is SHORT.
+        if item.r#type != 3 || item.length < 2 || item.value.is_null() {
+            return 0;
+        }
+        match (item.value as *const u16).read_unaligned() {
+            2 => 4,
+            3 => 2,
+            4 => 6,
+            5 => 5,
+            6 => 1,
+            7 => 7,
+            8 => 3,
+            _ => 0,
+        }
     }
     unsafe fn shrink(&mut self) -> bool {
         const MAX: i32 = 2048;
@@ -291,6 +324,50 @@ pub unsafe fn stamp(out: &mut Surface, clip: R, image: &Image, at: Spot, alpha: 
             }
             let a = q >> 24;
             *p = if a == 255 { q } else { q + blend(*p, 0, a + (a >> 7)) };
+        }
+    });
+}
+/// Copies of `src` for `zoomed`, each half the size of the one before, down to the
+/// first below `least` pixels across.
+pub unsafe fn halves(src: &Surface, least: f32) -> Vec<Surface> {
+    let mut out: Vec<Surface> = vec![];
+    loop {
+        let last = out.last().unwrap_or(src);
+        if (last.w as f32) < least || last.w.min(last.h) < 32 {
+            return out;
+        }
+        let Some(next) = half(last.view(), last.w as usize, last.w, last.h) else { return out };
+        out.push(next);
+    }
+}
+/// The opaque `src` at a fractional place and size, for a view in movement.
+pub unsafe fn zoomed(out: &mut Surface, clip: R, src: &Surface, at: Spot) {
+    let area = at.reach(0., inside(out, clip));
+    let (left, top) = (at.cx - at.w / 2., at.cy - at.h / 2.);
+    let (kx, ky) = (src.w as f32 / at.w, src.h as f32 / at.h);
+    let (sw, sh) = (src.w as usize, src.h as usize);
+    let data = src.view();
+    // The same columns serve every row: where to read, how much of the next
+    // pixel, and how much of the picture there is at the edge.
+    let cols: Vec<(u32, u32, u32)> = (0..area.2)
+        .map(|i| {
+            let x = (area.0 + i) as f32 + 0.5;
+            let u = ((x - left) * kx - 0.5).clamp(0., (sw - 1) as f32);
+            let edge = ((x - left).min(left + at.w - x) + 0.5).clamp(0., 1.);
+            (u as u32, (u.fract() * 256.) as u32, (edge * 256.) as u32)
+        })
+        .collect();
+    rows(out, area, |y, line| {
+        let y = y as f32 + 0.5;
+        let v = ((y - top) * ky - 0.5).clamp(0., (sh - 1) as f32);
+        let edge = (((y - top).min(top + at.h - y) + 0.5).clamp(0., 1.) * 256.) as u32;
+        let (y0, fy) = (v as usize, (v.fract() * 256.) as u32);
+        let (a, b) = (&data[y0 * sw..][..sw], &data[(y0 + 1).min(sh - 1) * sw..][..sw]);
+        for (p, &(x0, fx, cover)) in line.iter_mut().zip(&cols) {
+            let (x0, x1) = (x0 as usize, (x0 as usize + 1).min(sw - 1));
+            let q = blend(blend(a[x0], a[x1], fx), blend(b[x0], b[x1], fx), fy);
+            let k = cover * edge >> 8;
+            *p = if k >= 256 { q } else { blend(*p, q, k) };
         }
     });
 }

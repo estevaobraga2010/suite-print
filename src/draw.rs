@@ -615,10 +615,23 @@ impl Doc {
     pub unsafe fn resize_tool(&mut self, n: i32) {
         if self.tool == Tool::Eraser {
             self.rubber = n.clamp(4, 100);
-        } else {
-            self.width = n.clamp(1, 100);
-            self.restyle();
+            return;
         }
+        self.width = n.clamp(1, 100);
+        let Some(i) = self.selected.filter(|i| self.layers[*i].tool.draws()) else { return };
+        // Notches on the same drawing within 700 ms are one undo step.
+        let now = std::time::Instant::now();
+        let same = self.wheel.is_some_and(|(j, at)| j == i && now.duration_since(at).as_millis() < 700);
+        if !same {
+            self.checkpoint();
+        }
+        self.wheel = Some((i, now));
+        // Only the width changes; ink and style of each line stay as they are.
+        let mark = Rc::make_mut(&mut self.layers[i]);
+        mark.width = self.width;
+        mark.strokes.iter_mut().for_each(|s| s.width = self.width);
+        mark.fit();
+        self.render();
     }
     /// Smallest size of the tool in use.
     pub fn least(&self) -> i32 {
