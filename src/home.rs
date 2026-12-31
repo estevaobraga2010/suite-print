@@ -1069,7 +1069,7 @@ impl Ui {
             self.field(id, r, &keys.replace(" + ", "+"), word(10, lang), ink, On::Sheet);
         }
         let news = about_keys(a) && (a.error || !a.status.starts_with(a.cfg.s(11))) && !a.status.is_empty();
-        let (note, tone) = if news { (a.status.as_str(), if a.error { WARN } else { SOFT }) } else { ("Suite Print 3.0.0", SOFT) };
+        let (note, tone) = if news { (a.status.as_str(), if a.error { WARN } else { SOFT }) } else { ("Suite Print 3.0.1", SOFT) };
         self.footer(f, note, tone, None, Some((TOUR_OPEN, tour_word(17, lang))));
     }
     /// Fades in over the plates when an action needs to know which game to

@@ -8,12 +8,12 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Suite Print Setup")]
 [assembly: AssemblyCompany("Estevão Braga")]
-[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.0.1.0")]
 
 // Installs, updates and removes. The window is in Window.cs.
 static class Setup
 {
-    internal const string Version="3.0.0", Product="Suite Print", Exe=Product+".exe", Un="RemoveSuitePrint.exe", Lang="SuitePrint.language";
+    internal const string Version="3.0.1", Product="Suite Print", Exe=Product+".exe", Un="RemoveSuitePrint.exe", Lang="SuitePrint.language";
     const string Key=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\EstevaoBraga.SuitePrint";
     static readonly string[] Codes={"en","pt-BR","ru","zh-CN","ja"};
     internal static int language;
@@ -327,7 +327,7 @@ static class Setup
         { "The operation could not be completed.", "Não foi possível concluir a operação.", "Не удалось завершить операцию.", "操作未完成。", "操作を完了できませんでした。" },
         { "Use Browse to choose a parent folder. Setup adds a Suite Print subfolder.", "Escolha a pasta em Procurar. O instalador acrescenta a subpasta Suite Print.", "Выберите папку через «Обзор». Будет добавлена подпапка Suite Print.", "使用“浏览”选择父文件夹，安装程序将添加 Suite Print 子文件夹。", "「参照」で選んだ場所に Suite Print フォルダーを追加します。" },
         { "Update Suite Print", "Atualizar o Suite Print", "Обновить Suite Print", "更新 Suite Print", "Suite Print を更新" },
-        { "Version 3.0.0 keeps your screenshots, shortcut and settings.", "A versão 3.0.0 mantém suas capturas, o atalho e as preferências.", "Снимки и настройки сохранятся.", "保留截图、快捷键和设置。", "画像と設定は保持されます。" },
+        { "Version 3.0.1 keeps your screenshots, shortcut and settings.", "A versão 3.0.1 mantém suas capturas, o atalho e as preferências.", "Снимки и настройки сохранятся.", "保留截图、快捷键和设置。", "画像と設定は保持されます。" },
         { "Update", "Atualizar", "Обновить", "更新", "更新する" },
         { "Installing…", "Instalando…", "Установка…", "正在安装…", "インストール中…" },
         { "Updating…", "Atualizando…", "Обновление…", "正在更新…", "更新中…" },

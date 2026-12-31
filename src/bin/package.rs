@@ -27,9 +27,9 @@ fn version() -> Vec<u8> {
         0xfeef04bdu32,
         0x10000,
         0x30000,
-        0, // 0.0: low half of 3.0.0.0
+        0x10000, // 1.0: low half of 3.0.1.0
         0x30000,
-        0, // 0.0: low half of 3.0.0.0
+        0x10000, // 1.0: low half of 3.0.1.0
         0x3f,
         0,
         0x40004,
@@ -45,9 +45,9 @@ fn version() -> Vec<u8> {
     for (k, s) in [
         ("CompanyName", "Estevão Braga"),
         ("FileDescription", "Suite Print"),
-        ("FileVersion", "3.0.0.0"),
+        ("FileVersion", "3.0.1.0"),
         ("ProductName", "Suite Print"),
-        ("ProductVersion", "3.0.0.0"),
+        ("ProductVersion", "3.0.1.0"),
         ("OriginalFilename", "Suite Print.exe"),
     ] {
         let data = utf(s);

@@ -4,6 +4,7 @@ Push-Location -LiteralPath $PSScriptRoot
 $originalPath=$env:PATH
 $originalCargo=$env:CARGO_HOME
 $originalRust=$env:RUSTUP_HOME
+$originalFlags=$env:CARGO_ENCODED_RUSTFLAGS
 try {
     $tools=Join-Path $env:LOCALAPPDATA 'SuitePrintDev'
     if(Test-Path -LiteralPath "$tools\cargo\bin\cargo.exe"){
@@ -38,10 +39,20 @@ try {
     $expected=@(& $runner --list | Where-Object { $_ -match ': test$' }).Count - @(& $runner --list --ignored | Where-Object { $_ -match ': test$' }).Count
     if($passed -ne $expected){throw "Only $passed of $expected tests ran"}
     Write-Host "$passed tests passed"
+    # The compiler writes the folders of whoever builds into the program: shorten them.
+    # The last one that fits is the one used.
+    $cargoHome=if($env:CARGO_HOME){$env:CARGO_HOME}else{"$env:USERPROFILE\.cargo"}
+    $rustHome=if($env:RUSTUP_HOME){$env:RUSTUP_HOME}else{"$env:USERPROFILE\.rustup"}
+    $short="$env:USERPROFILE=.","$PWD=.","$cargoHome=cargo","$rustHome=rustup"
+    $env:CARGO_ENCODED_RUSTFLAGS=($short | ForEach-Object { "--remap-path-prefix=$_" }) -join [char]0x1f
     & cargo build @flags --release
     if($LASTEXITCODE){throw 'Rust build failed'}
     & .\target\release\package.exe
     if($LASTEXITCODE){throw 'Resource packaging failed'}
+    $bytes=[IO.File]::ReadAllBytes("$PWD\Suite Print.exe")
+    foreach($encoding in 'iso-8859-1','utf-16'){
+        if([Text.Encoding]::GetEncoding($encoding).GetString($bytes) -match '(?i)[A-Z]:[\\/]+Users[\\/]|AppData[\\/]+Local[\\/]+[^\\/]+[\\/]+cargo'){throw 'The program carries a folder of this computer'}
+    }
     New-Item -ItemType Directory -Path 'Instalador' -Force | Out-Null
     if(!(Test-Path 'target\ffmpeg.gz') -or (Get-Item 'target\ffmpeg.gz').LastWriteTimeUtc -lt (Get-Item 'Media\ffmpeg.exe').LastWriteTimeUtc){
         $inputFile=[IO.File]::OpenRead("$PWD\Media\ffmpeg.exe")
@@ -62,10 +73,11 @@ try {
     try {
         if((Get-FileHash -InputStream $payload).Hash -ne (Get-FileHash 'Suite Print.exe').Hash){throw 'Payload mismatch'}
     } finally { $payload.Dispose() }
-    Write-Host 'Suite Print 3.0.0 - OK'
+    Write-Host 'Suite Print 3.0.1 - OK'
 } finally {
     $env:PATH=$originalPath
     $env:CARGO_HOME=$originalCargo
     $env:RUSTUP_HOME=$originalRust
+    $env:CARGO_ENCODED_RUSTFLAGS=$originalFlags
     Pop-Location
 }
