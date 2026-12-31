@@ -1,6 +1,6 @@
 //! All interface text. ClearType only smooths sideways, so curves show steps,
 //! and hinting at the final size spaces letters unevenly. Each string is drawn
-//! once, four times larger, averaged into a coverage mask with smoothing in both
+//! once, four times larger, softly averaged into a coverage mask with smoothing in both
 //! directions, kept, and blended in any colour.
 use super::*;
 use std::sync::OnceLock;
@@ -13,11 +13,11 @@ const BUDGET: usize = 6 << 20;
 /// Set by the painter: Japanese and Chinese share characters but not fonts.
 pub static JAPANESE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-const FACES: [(&str, i32, &[u8]); 2] = [
-    ("Montserrat SemiBold", 600, include_bytes!("../assets/fonts/Montserrat-SemiBold.ttf")),
-    ("Montserrat ExtraBold", 800, include_bytes!("../assets/fonts/Montserrat-ExtraBold.ttf")),
+pub const FACES: [(&str, i32, &[u8]); 2] = [
+    ("Wix Madefor Display SemiBold", 600, include_bytes!("../assets/fonts/WixMadeforDisplay-SemiBold.ttf")),
+    ("Wix Madefor Display ExtraBold", 800, include_bytes!("../assets/fonts/WixMadeforDisplay-ExtraBold.ttf")),
 ];
-/// Makes the embedded Montserrat weights available to this process only.
+/// Makes the embedded weights of Wix Madefor Display available to this process only.
 pub unsafe fn load_fonts() {
     for (_, _, data) in FACES {
         let count = 0u32;
@@ -28,7 +28,7 @@ pub unsafe fn load_fonts() {
 struct Face(i32, bool, u8);
 impl Face {
     fn of(size: i32, bold: bool, s: &str) -> Self {
-        // Montserrat has no Chinese or Japanese glyphs and GDI would fall back to an
+        // The font has no Chinese or Japanese glyphs and GDI would fall back to an
         // old bitmap font, so name the Windows interface fonts explicitly.
         let script = if s.chars().any(|c| c >= '\u{2e80}') {
             1 + JAPANESE.load(std::sync::atomic::Ordering::Relaxed) as u8
@@ -88,6 +88,15 @@ thread_local! {static PRESS: RefCell<Press> = RefCell::new(Press {
     ink: None,
 });}
 
+/// Space between letters, in pixels of the large font: titles are set tighter
+/// the larger they are.
+fn tracking(face: Face) -> i32 {
+    if face.2 > 0 || !face.1 {
+        return 0;
+    }
+    let k = 0.02 + 0.02 * ((face.0 - 24) as f32 / 18.).clamp(0., 1.);
+    -((face.0 * K) as f32 * k).round() as i32
+}
 impl Press {
     unsafe fn font(&mut self, face: Face) -> Font {
         let dc = self.dc;
@@ -112,7 +121,9 @@ impl Press {
         let old = SelectObject(self.dc, large);
         let text: Vec<u16> = s.encode_utf16().collect();
         let mut out: SIZE = zeroed();
+        SetTextCharacterExtra(self.dc, tracking(face));
         GetTextExtentPoint32W(self.dc, text.as_ptr(), text.len() as i32, &mut out);
+        SetTextCharacterExtra(self.dc, 0);
         SelectObject(self.dc, old);
         (out.cx + K - 1) / K
     }
@@ -149,9 +160,10 @@ impl Press {
         let pad = pad(face);
         let w = self.width(face, s) + pad * 2;
         let h = font.ascent + font.descent + pad * 2;
-        let mask = render(w, h, K, |dc| {
+        let mask = render_soft(w, h, |dc| {
             let old = SelectObject(dc, font.large);
             SetTextAlign(dc, TA_BASELINE);
+            SetTextCharacterExtra(dc, tracking(face));
             let text: Vec<u16> = s.encode_utf16().collect();
             let base = (pad + font.ascent) * K;
             TextOutW(dc, pad * K, base, text.as_ptr(), text.len() as i32);
@@ -220,8 +232,41 @@ unsafe fn render(w: i32, h: i32, k: i32, draw: impl FnOnce(HDC)) -> Option<Mask>
     let ink = sum.into_iter().map(|v| (v / (k * k) as u16) as u8).collect();
     Some(Mask { w, h, ink })
 }
+/// Like `render`, but each pixel also looks a quarter of a pixel past its edges, on
+/// every side. Slanted and round strokes of small letters lose their steps.
+unsafe fn render_soft(w: i32, h: i32, draw: impl FnOnce(HDC)) -> Option<Mask> {
+    const SEEN: [u32; 6] = [1, 2, 2, 2, 2, 1];
+    let mut s = Surface::new(w * K, h * K)?;
+    SetTextColor(s.dc, 0xffffff);
+    draw(s.dc);
+    let (w, h, k) = (w as usize, h as usize, K as usize);
+    let dots = s.pixels();
+    // First across, then down.
+    let mut wide = vec![0u32; w * h * k];
+    for (row, line) in wide.chunks_exact_mut(w).zip(dots.chunks_exact(w * k)) {
+        for (x, total) in row.iter_mut().enumerate() {
+            for (i, part) in SEEN.iter().enumerate() {
+                if let Some(p) = (x * k + i).checked_sub(1).and_then(|at| line.get(at)) {
+                    *total += (p >> 8 & 255) * part;
+                }
+            }
+        }
+    }
+    let mut ink = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let sum: u32 = SEEN.iter().enumerate().filter_map(|(i, part)| {
+                let at = (y * k + i).checked_sub(1)?;
+                Some(wide.get(at * w + x)? * part)
+            }).sum();
+            ink[y * w + x] = (sum / 100) as u8;
+        }
+    }
+    Some(Mask { w: w as i32, h: h as i32, ink })
+}
 /// Coverage to opacity. Screens make light letters on dark look thinner and dark
-/// letters on colour look heavier, and a little contrast keeps stems crisp.
+/// letters on colour look heavier. No contrast on top of it: it turned the soft
+/// edge of small letters into steps.
 fn curve(color: u32) -> &'static [u8; 256] {
     static TABLES: OnceLock<[[u8; 256]; 9]> = OnceLock::new();
     let tables = TABLES.get_or_init(|| {
@@ -229,8 +274,7 @@ fn curve(color: u32) -> &'static [u8; 256] {
             let gamma = 1.12 - 0.3 * step as f32 / 8.;
             std::array::from_fn(|i| {
                 let v = i as f32 / 255.;
-                let crisp = v + (v * v * (3. - 2. * v) - v) * 0.35;
-                (crisp.powf(gamma) * 255.).round() as u8
+                (v.powf(gamma) * 255.).round() as u8
             })
         })
     });

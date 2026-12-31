@@ -14,7 +14,7 @@ enum Page { Language, Terms, Options, Work, Done, Ask, Removing, Removed, Failed
 
 class SetupWindow : Window
 {
-    const double Side=300;
+    const double Side=372;
     readonly Mark mark=new Mark();
     readonly Grid stage=new Grid();
     readonly Push next=new Push(Look.Accent), back=new Push(Look.Control);
@@ -46,50 +46,54 @@ class SetupWindow : Window
     internal SetupWindow(Page first)
     {
         Title=Setup.Product+"  ·  "+T(first>=Page.Ask?18:0);
-        Width=880; Height=560;
+        // Smaller where the screen has no room for it.
+        double fit=Math.Min(1,Math.Min((SystemParameters.WorkArea.Width-12)/960,(SystemParameters.WorkArea.Height-12)/600));
+        Width=960*fit; Height=600*fit;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         ResizeMode=ResizeMode.CanMinimize;
-        Background=Brushes.Black;
+        Background=Look.B(Look.Back);
         UseLayoutRounding=true;
         TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
         // The fixed mode smooths letters only sideways, which leaves steps on every
         // curve; this one smooths both ways, like src/text.rs.
         TextOptions.SetTextHintingMode(this,TextHintingMode.Animated);
         FontFamily=Look.Font(Setup.language);
-        WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=44, ResizeBorderThickness=new Thickness(0), GlassFrameThickness=new Thickness(0,0,0,1), CornerRadius=new CornerRadius(0) });
+        WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=54*fit, ResizeBorderThickness=new Thickness(0), GlassFrameThickness=new Thickness(0,0,0,1), CornerRadius=new CornerRadius(0) });
 
-        var root=new Grid();
+        var root=new Grid { Background=new RadialGradientBrush(Look.C(0x48170f),Look.Back) { Center=new Point(.26,.42), GradientOrigin=new Point(.26,.42), RadiusX=.62, RadiusY=.78 } };
         root.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(Side) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
-        Content=new Border { BorderBrush=Look.B(Look.Line), BorderThickness=new Thickness(1), Child=root };
+        Content=new Border { BorderBrush=Look.B(Look.Line), BorderThickness=new Thickness(1), Child=root, Width=960, Height=600, LayoutTransform=new ScaleTransform(fit,fit) };
 
-        var side=new Grid();
-        var brand=new StackPanel { VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,0,18) };
-        brand.Children.Add(mark);
-        var name=Look.Text(30,Look.White,true);
+        // The plates go on under the sheet, which is drawn after them.
+        mark.HorizontalAlignment=HorizontalAlignment.Left;
+        mark.VerticalAlignment=VerticalAlignment.Center;
+        mark.Margin=new Thickness(24,14,0,0);
+        Grid.SetColumnSpan(mark,2);
+        root.Children.Add(mark);
+        var brand=new StackPanel { Orientation=Orientation.Horizontal, HorizontalAlignment=HorizontalAlignment.Left, VerticalAlignment=VerticalAlignment.Top, Margin=new Thickness(28,20,0,0) };
+        var name=Look.Text(21,Look.White,true);
         name.Text=Setup.Product;
-        name.HorizontalAlignment=HorizontalAlignment.Center;
-        name.Margin=new Thickness(0,4,0,6);
-        brand.Children.Add(name);
         var version=Look.Text(14,Look.Muted,false);
         version.Text=Setup.Version;
-        version.HorizontalAlignment=HorizontalAlignment.Center;
+        version.Margin=new Thickness(10,3,0,0);
+        brand.Children.Add(name);
         brand.Children.Add(version);
-        side.Children.Add(brand);
+        root.Children.Add(brand);
+        dots.HorizontalAlignment=HorizontalAlignment.Left;
         dots.VerticalAlignment=VerticalAlignment.Bottom;
-        dots.Margin=new Thickness(0,0,0,38);
-        for(int i=0;i<4;i++) dots.Children.Add(new Border { Width=8, Height=8, CornerRadius=new CornerRadius(4), Margin=new Thickness(4,0,4,0), Background=Look.B(Look.Hover) });
-        side.Children.Add(dots);
-        root.Children.Add(side);
+        dots.Margin=new Thickness(28,0,0,40);
+        for(int i=0;i<4;i++) dots.Children.Add(new Border { Width=8, Height=8, CornerRadius=new CornerRadius(4), Margin=new Thickness(0,0,8,0), Background=Look.B(Look.Hover) });
+        root.Children.Add(dots);
 
-        var main=new DockPanel { Margin=new Thickness(0,0,20,20) };
+        var main=new DockPanel { Margin=new Thickness(0,0,24,24) };
         Grid.SetColumn(main,1);
         root.Children.Add(main);
         close=new Corner("M1,1 L11,11 M11,1 L1,11",T(25),true);
         minimize=new Corner("M1,6 L11,6","—",false);
         close.Click+=delegate { Close(); };
         minimize.Click+=delegate { WindowState=WindowState.Minimized; };
-        var corners=new StackPanel { Orientation=Orientation.Horizontal, HorizontalAlignment=HorizontalAlignment.Right, VerticalAlignment=VerticalAlignment.Top };
+        var corners=new StackPanel { Orientation=Orientation.Horizontal, HorizontalAlignment=HorizontalAlignment.Right, VerticalAlignment=VerticalAlignment.Top, Margin=new Thickness(0,10,18,0) };
         corners.Children.Add(minimize);
         corners.Children.Add(close);
         Grid.SetColumn(corners,1);
@@ -99,13 +103,13 @@ class SetupWindow : Window
         DockPanel.SetDock(foot,Dock.Bottom);
         DockPanel.SetDock(next,Dock.Right);
         DockPanel.SetDock(back,Dock.Left);
-        next.MinWidth=160; back.MinWidth=120;
+        next.MinWidth=170; back.MinWidth=130;
         next.IsDefault=true;
         foot.Children.Add(next);
         foot.Children.Add(back);
         main.Children.Add(foot);
         stage.ClipToBounds=true;
-        main.Children.Add(new Glass(Face.Sheet,Look.Panel,12,stage) { Margin=new Thickness(0,48,0,0) });
+        main.Children.Add(new Glass(Face.Sheet,Look.Panel,Look.Sheet,stage) { Margin=new Thickness(0,56,0,0) });
 
         next.Click+=delegate { Forward(); };
         back.Click+=delegate { if(page==Page.Ask) Close(); else if(browsing) Leave(); else Go(page-1); };
@@ -141,10 +145,10 @@ class SetupWindow : Window
     Panel Build(Page p)
     {
         relabel=null; notice=null; percent=null; accept=null;
-        var box=new DockPanel { Margin=new Thickness(28,24,28,24), LastChildFill=false };
+        var box=new DockPanel { Margin=new Thickness(22,22,22,22), LastChildFill=false };
         int title=p==Page.Language?1:p==Page.Terms?6:p==Page.Options?(browsing?36:updating?28:8):p==Page.Work?(updating?32:31):p==Page.Done?(updating?35:13)
             :p==Page.Ask?18:p==Page.Removing?33:p==Page.Removed?34:26;
-        Dock_(Say(box,title,25,Look.White,true,8),Dock.Top);
+        Dock_(Say(box,title,28,Look.White,true,8),Dock.Top);
         if(p==Page.Language)
         {
             Dock_(Say(box,2,15,Look.Soft,false,18),Dock.Top);
@@ -187,10 +191,11 @@ class SetupWindow : Window
                 text.Children.Add(body);
             }
             var scroll=(ScrollViewer)Look.Xaml(Scroll);
+            Move.Scroll(scroll);
             scroll.FocusVisualStyle=Look.Focus;
             scroll.Content=text;
             box.Children.Add(accept);
-            box.Children.Add(new Glass(Face.Well,Look.Well,10,scroll) { Margin=new Thickness(0,8,0,0) });
+            box.Children.Add(new Glass(Face.Well,Look.Well,Look.Piece,scroll) { Margin=new Thickness(0,8,0,0) });
             box.LastChildFill=true;
         }
         if(p==Page.Options && browsing) Browser(box);
@@ -213,12 +218,12 @@ class SetupWindow : Window
             field.Text=Folder;
             field.IsReadOnly=updating;
             field.FocusVisualStyle=null;
-            field.CaretBrush=Brushes.White;
+            field.CaretBrush=Look.B(Look.White);
             AutomationProperties.SetName(field,T(9));
-            var edge=Look.B(Look.C(0x08080a));
+            var edge=Look.B(Look.Well);
             field.BorderBrush=edge;
             field.GotKeyboardFocus+=delegate { Move.Tint(edge,Look.Accent); };
-            field.LostKeyboardFocus+=delegate { Move.Tint(edge,Look.C(0x08080a)); };
+            field.LostKeyboardFocus+=delegate { Move.Tint(edge,Look.Well); };
             field.TextChanged+=delegate { Folder=field.Text; if(Error!=null) { Error=null; Notice(); } };
             // Of a long path, the end says more.
             field.Loaded+=delegate { field.ScrollToHorizontalOffset(double.MaxValue); };
@@ -240,7 +245,7 @@ class SetupWindow : Window
         if(p==Page.Work || p==Page.Removing)
         {
             var foot=Dock_(new StackPanel(),Dock.Bottom);
-            percent=Look.Text(76,Look.White,true);
+            percent=Look.Text(92,Look.White,true);
             percent.Text=p==Page.Work?"0%":"";
             Typography(percent);
             foot.Children.Add(percent);
@@ -300,7 +305,7 @@ class SetupWindow : Window
     void Browser(DockPanel box)
     {
         var row=Dock_(new DockPanel { Margin=new Thickness(0,4,0,10) },Dock.Top);
-        var up=Dock_(new Push(Look.Control) { Margin=new Thickness(0,0,10,0), Width=46 },Dock.Left);
+        var up=Dock_(new Push(Look.Control) { Margin=new Thickness(0,0,10,0), Width=50 },Dock.Left);
         AutomationProperties.SetName(up,T(41));
         up.Draw("M8,15 L8,2 M2.5,7.5 L8,2 L13.5,7.5");
         up.Click+=delegate {
@@ -313,13 +318,14 @@ class SetupWindow : Window
         place.VerticalAlignment=VerticalAlignment.Center;
         place.Margin=new Thickness(14,0,14,0);
         row.Children.Add(up);
-        row.Children.Add(new Glass(Face.Well,Look.Well,10,place) { Height=46 });
+        row.Children.Add(new Glass(Face.Well,Look.Well,Look.Piece,place) { Height=50 });
         box.Children.Add(row);
-        folders=new StackPanel { Margin=new Thickness(6,6,6,6) };
+        folders=new StackPanel { Margin=new Thickness(4) };
         reel=(ScrollViewer)Look.Xaml(Scroll);
+        Move.Scroll(reel);
         reel.Focusable=false;
         reel.Content=folders;
-        box.Children.Add(new Glass(Face.Well,Look.Well,10,reel));
+        box.Children.Add(new Glass(Face.Well,Look.Well,Look.Piece,reel));
         box.LastChildFill=true;
         Visit(here);
     }
@@ -384,7 +390,7 @@ class SetupWindow : Window
         text.ToolTip=path;
         card.Children.Add(small);
         card.Children.Add(text);
-        box.Children.Add(Dock_(new Glass(Face.Well,Look.Well,10,card) { Margin=new Thickness(0,8,0,2) },Dock.Top));
+        box.Children.Add(Dock_(new Glass(Face.Well,Look.Well,Look.Piece,card) { Margin=new Thickness(0,8,0,2) },Dock.Top));
     }
 
     // ---- Moving between pages
@@ -443,10 +449,10 @@ class SetupWindow : Window
         Fade(back,page==Page.Terms || page==Page.Options || page==Page.Ask);
         Fade(close,!Working);
         bool dim=page==Page.Terms && !Accepted || browsing && here==null;
-        if(page==Page.Ask) next.Paint(Look.Red,Look.Black);
-        else if(page==Page.Done) next.Paint(Look.Green,Look.Black);
+        if(page==Page.Ask) next.Paint(Look.Red);
+        else if(page==Page.Done) next.Paint(Look.Green);
         else if(dim || page>=Page.Removed) next.Paint(Look.Control,dim?Look.Muted:Look.White);
-        else next.Paint(Look.Accent,Look.White);
+        else next.Paint(Look.Accent);
     }
     static void Fade(Control c,bool on)
     {
@@ -571,15 +577,15 @@ class SetupWindow : Window
         wait.Start();
     }
 
-    const string Field="<TextBox FontSize='14' FontWeight='SemiBold' Foreground='White' SelectionBrush='#2B65FF' Height='46' VerticalContentAlignment='Center'>"
-        +"<TextBox.Template><ControlTemplate TargetType='TextBox'><Border Background='#08080A' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='2' CornerRadius='10' Padding='10,0'>"
+    const string Field="<TextBox FontSize='14' FontWeight='SemiBold' Foreground='#FFF4EC' SelectionBrush='#FF7E1F' Height='50' VerticalContentAlignment='Center'>"
+        +"<TextBox.Template><ControlTemplate TargetType='TextBox'><Border Background='#0B0203' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='2' CornerRadius='14' Padding='10,0'>"
         +"<ScrollViewer x:Name='PART_ContentHost' VerticalAlignment='Center' Focusable='False'/></Border></ControlTemplate></TextBox.Template></TextBox>";
     const string Scroll="<ScrollViewer VerticalScrollBarVisibility='Auto' Focusable='True'><ScrollViewer.Resources><Style TargetType='ScrollBar'><Setter Property='Width' Value='14'/><Setter Property='MinWidth' Value='14'/>"
         +"<Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ScrollBar'><Border Background='Transparent' Padding='4,10'><Track x:Name='PART_Track' IsDirectionReversed='True'>"
         +"<Track.DecreaseRepeatButton><RepeatButton Command='ScrollBar.PageUpCommand' Opacity='0' Focusable='False'/></Track.DecreaseRepeatButton>"
         +"<Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageDownCommand' Opacity='0' Focusable='False'/></Track.IncreaseRepeatButton>"
-        +"<Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='Thumb'><Border x:Name='grip' CornerRadius='3' Background='#5E5E68'/>"
-        +"<ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='grip' Property='Background' Value='#9C9CA6'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>"
+        +"<Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='Thumb'><Border x:Name='grip' CornerRadius='3' Background='#8A6558'/>"
+        +"<ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='grip' Property='Background' Value='#D0A695'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>"
         +"</Track></Border></ControlTemplate></Setter.Value></Setter></Style></ScrollViewer.Resources></ScrollViewer>";
 }
 
@@ -593,7 +599,7 @@ class Trouble : Window
         Width=460; SizeToContent=SizeToContent.Height;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         ResizeMode=ResizeMode.NoResize;
-        Background=Brushes.Black;
+        Background=Look.B(Look.Back);
         UseLayoutRounding=true;
         TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
         TextOptions.SetTextHintingMode(this,TextHintingMode.Animated);

@@ -14,6 +14,7 @@ pub const RATE: usize = 109;
 pub const LENGTH: usize = 110;
 pub const LESS: usize = 111;
 pub const MORE: usize = 112;
+pub const PAUSE: usize = 113;
 pub const RC: usize = 114;
 pub const MIC: usize = 115;
 pub const MICS: usize = 116;
@@ -24,11 +25,13 @@ pub const ASK_NO: usize = 182;
 /// Refreshes the level of the microphone while it is on screen.
 pub const METER: usize = 50;
 pub const POLL: usize = 48;
+/// Turns the seconds of the recording clock.
+pub const CLOCK: usize = 51;
 thread_local! {
     /// The running job's input, kept for when a dialog holds the app.
     static LIVE: RefCell<Option<Sender<Action>>> = const { RefCell::new(None) };
 }
-/// Hotkey ids are `REC + index`, or `+ 200` after a rebind (`bindings.rs`).
+/// Hotkey ids are the action itself, or `+ 200` after a rebind (`bindings.rs`).
 fn action_of(id: usize) -> usize {
     if (REC..REC + 400).contains(&id) {
         REC + (id - REC) % 200
@@ -66,7 +69,14 @@ pub struct Studio {
     /// The recording or replay that waits for the game whose sound it needs.
     pub ask: Option<usize>,
     pub hot: VideoKeys,
+    /// When the recording would have started without its pauses.
     pub start: Instant,
+    /// When the recording was paused.
+    pub paused: Option<Instant>,
+    /// Asked to go on; the recorder answers at its next whole picture.
+    returning: bool,
+    /// Second the clock is showing, while it is on screen.
+    second: Option<u64>,
     pub target: Option<(u32, String)>,
     pub lang: usize,
     pub exit: bool,
@@ -113,14 +123,21 @@ const SAYINGS: &[[&str; 5]] = &[
         "请等待上一个剪辑完成。",
         "前のクリップを待ってください。",
     ],
+    [
+        "Disk full. Recording stopped.",
+        "Disco cheio. A gravação parou.",
+        "Диск заполнен. Запись остановлена.",
+        "磁盘已满，录制已停止。",
+        "ディスクがいっぱいです。録画を停止しました。",
+    ],
 ];
 impl Studio {
     /// Translates a message from the recorder when it matches the Portuguese exactly.
     fn said(&self, text: String) -> String {
-        SAYINGS
-            .iter()
-            .find(|row| row[1] == text)
-            .map_or(text, |row| row[self.lang].to_string())
+        // What comes after the dot is the path of a file.
+        let end = text.find(" • ").unwrap_or(text.len());
+        let known = SAYINGS.iter().find(|row| row[1] == &text[..end]);
+        known.map_or_else(|| text.clone(), |row| format!("{}{}", row[self.lang], &text[end..]))
     }
 }
 fn label(i: usize, lang: usize) -> &'static str {
@@ -320,6 +337,11 @@ fn label(i: usize, lang: usize) -> &'static str {
             "请检查连接和 Windows 权限。",
             "接続と Windows の許可を確認してください。",
         ],
+        ["Pause recording", "Pausar gravação", "Приостановить запись", "暂停录制", "録画を一時停止"],
+        ["Continue recording", "Continuar gravação", "Продолжить запись", "继续录制", "録画を再開"],
+        ["Recording paused", "Gravação pausada", "Запись на паузе", "录制已暂停", "録画を一時停止中"],
+        ["Recording again", "Gravando de novo", "Запись продолжается", "已继续录制", "録画を再開しました"],
+        ["Start a recording first", "Comece uma gravação primeiro", "Сначала начните запись", "请先开始录制", "先に録画を開始してください"],
     ];
     TEXT[i][lang]
 }
@@ -392,6 +414,9 @@ impl Studio {
             ask: None,
             hot: VideoKeys::load(&p.dir),
             start: Instant::now(),
+            paused: None,
+            returning: false,
+            second: None,
             target: None,
             lang: p.lang,
             exit: false,
@@ -404,13 +429,9 @@ impl Studio {
     pub fn s(&self, i: usize) -> &'static str {
         label(i, self.lang)
     }
-    pub fn shortcut(&self, i: usize) -> String {
-        let text = self.hot.values[i].text();
-        if self.hot.active(i) {
-            text
-        } else {
-            format!("!  {text}")
-        }
+    /// How much has been recorded, without the pauses.
+    pub fn clock(&self) -> std::time::Duration {
+        self.paused.unwrap_or_else(Instant::now).saturating_duration_since(self.start)
     }
     pub fn state(&self) -> String {
         if self.stopping {
@@ -421,8 +442,9 @@ impl Studio {
         }
         let mut items = vec![];
         if self.rec {
-            let secs = self.start.elapsed().as_secs();
-            items.push(format!("{}  {:02}:{:02}", self.s(17), secs / 60, secs % 60));
+            let secs = self.clock().as_secs();
+            let name = self.s(if self.paused.is_some() { 47 } else { 17 });
+            items.push(format!("{name}  {:02}:{:02}", secs / 60, secs % 60));
         }
         if self.replay {
             items.push(self.s(33).into());
@@ -438,6 +460,7 @@ impl Studio {
             REC => self.rec as usize,
             REPLAY => 2 + self.replay as usize,
             CLIP => 4,
+            PAUSE => 45 + self.paused.is_some() as usize,
             MIC => 39 + self.mic.on as usize,
             _ => 5,
         })
@@ -469,6 +492,30 @@ impl Studio {
         }
         self.mic.told = fault;
         live
+    }
+    /// Asks for the next frame exactly when the clock changes. A steady timer
+    /// would show some seconds shorter than others.
+    pub unsafe fn tick(&mut self, h: HWND, seen: bool) {
+        let now = (seen && self.rec && self.paused.is_none()).then(|| self.clock().as_secs());
+        if now == self.second {
+            return;
+        }
+        self.second = now;
+        if now.is_some() {
+            let left = 1000 - self.clock().subsec_millis();
+            // Windows 11 can be a tick of 15.6 ms early, and the old second would show.
+            SetTimer(h, CLOCK, left + 16, None);
+        } else {
+            KillTimer(h, CLOCK);
+        }
+    }
+    /// The timer went off: `tick` measures the next second again.
+    pub fn turned(&mut self) {
+        self.second = None;
+    }
+    /// What the screen shows of the recorder, to redraw only when it changes.
+    pub fn shown(&self) -> (bool, bool, bool, bool, bool, bool, String, Option<usize>) {
+        (self.rec, self.replay, self.paused.is_some(), self.ready, self.stopping, self.bad, self.note.clone(), self.ask)
     }
     /// Announces recording or replay, whichever has just changed.
     fn switched(&mut self, id: usize) {
@@ -512,6 +559,15 @@ impl Studio {
                     // The screen already shows what is on.
                     self.tell(h, String::new(), false);
                 }
+                Event::Resumed(at) => {
+                    if let Some(from) = self.paused.take() {
+                        self.start += at.saturating_duration_since(from);
+                        self.returning = false;
+                        self.cue(Cue::RecOn);
+                        self.report(Topic::Rec, 48, String::new());
+                        self.icon(h);
+                    }
+                }
                 Event::Buffer(n, _) => {
                     if self.replay {
                         self.buffered = n;
@@ -531,6 +587,15 @@ impl Studio {
                     let e = self.said(e);
                     self.report(Topic::Fail, 37, e.clone());
                     self.cue(Cue::Fail);
+                    self.tell(h, e, true);
+                }
+                Event::Lost(e) => {
+                    let e = self.said(e);
+                    self.report(Topic::Fail, 37, e.clone());
+                    self.cue(Cue::Fail);
+                    self.rec = false;
+                    self.paused = None;
+                    self.stopping |= !self.replay;
                     self.tell(h, e, true);
                 }
                 Event::Info(e) => {
@@ -563,6 +628,8 @@ impl Studio {
         }
         self.rec = false;
         self.replay = false;
+        self.paused = None;
+        self.returning = false;
         self.stopping = false;
         self.ready = false;
         self.buffered = 0;
@@ -598,6 +665,30 @@ impl Studio {
             return;
         }
         if self.stopping {
+            return;
+        }
+        if id == PAUSE {
+            if !self.rec {
+                self.tell(h, self.s(49).into(), true);
+                self.cue(Cue::Fail);
+                return;
+            }
+            // Before the first picture there is nothing to hold.
+            let Some(job) = self.running.as_ref().filter(|_| self.rec && self.ready && !self.returning) else {
+                return;
+            };
+            self.bad = false;
+            self.note.clear();
+            let hold = self.paused.is_none();
+            let _ = job.tx.send(Action::Pause(hold));
+            if hold {
+                self.paused = Some(Instant::now());
+                self.cue(Cue::Pause);
+                self.report(Topic::Rec, 47, String::new());
+                self.icon(h);
+            } else {
+                self.returning = true;
+            }
             return;
         }
         if id == CLIP {
@@ -643,6 +734,7 @@ impl Studio {
             }
             if id == REC {
                 self.rec = !self.rec;
+                (self.paused, self.returning) = (None, false);
                 if self.rec {
                     self.start = Instant::now();
                 }

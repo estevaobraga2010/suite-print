@@ -26,6 +26,7 @@ mod mic;
 mod motion;
 mod recent;
 mod record;
+mod scene;
 mod specimen;
 mod sprite;
 mod strings;
@@ -43,7 +44,7 @@ use platform::*;
 mod studio;
 mod ui;
 use studio::*;
-use ui::{Files, News, Palette, Picker, Toast, Tour, Topic, TOAST_TIMER};
+use ui::{News, Palette, Picker, Toast, Tour, Topic, TOAST_TIMER};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 
 #[derive(PartialEq, Eq, Copy, Clone)]
@@ -107,7 +108,7 @@ pub struct Dialog {
     pub cancel: Option<String>,
     pub kind: DialogKind,
 }
-const SWATCHES: [u32; 6] = [0xff2d46, 0xffc21a, 0x00e676, 0x2b65ff, 0x000000, 0xffffff];
+const SWATCHES: [u32; 6] = [0xff3b47, 0xffc21a, 0x22d47b, 0x3d7bff, 0x120605, 0xffffff];
 struct App {
     studio: Studio,
     back: Option<Surface>,
@@ -147,7 +148,8 @@ struct App {
     dialog: Option<Dialog>,
     picker: Option<Picker>,
     palette: Option<Palette>,
-    files: Option<Files>,
+    /// A window of Windows is asking about a file; this one waits.
+    asking: bool,
     /// The tutorial over the home screen. A capture can happen meanwhile.
     tour: Option<Tour>,
     /// Folder last used to insert and to save.
@@ -185,9 +187,12 @@ struct Restore {
     /// A window snapped to a side is not where its placement says.
     bounds: RECT,
 }
-/// Controls that open a menu react on press; everything else on release.
-fn opens_menu(id: usize) -> bool {
-    matches!(id, ASK_GAME | SIZE | RATE | GAME | LENGTH | MICS | KEY_MENU | TEXT_SIZE | SMOOTHING | RUBBER | 31 | 35)
+/// Controls that react on press: the ones that open a menu, and the choices that
+/// another click undoes. Everything else reacts on release.
+fn on_press(id: usize) -> bool {
+    let tab = (ui::TAB..ui::TAB + ui::TABS).contains(&id);
+    let delay = (ui::DELAY..ui::DELAY + ui::DELAYS.len()).contains(&id);
+    tab || delay || matches!(id, 11 | ui::AREA | ui::PLATES | AUDIO | FPS | RC | MIC) || matches!(id, ASK_GAME | SIZE | RATE | GAME | LENGTH | MICS | KEY_MENU | TEXT_SIZE | SMOOTHING | RUBBER | 31 | 35)
 }
 /// Windows setting "animate controls and elements inside windows".
 unsafe fn reduced_motion() -> bool {
@@ -234,8 +239,8 @@ impl App {
             dialog: None,
             picker: None,
             palette: None,
-            files: None,
             tour: None,
+            asking: false,
             files_at: [None, None],
             fonts: Rc::default(),
             toasts: vec![],
@@ -310,12 +315,9 @@ impl App {
         (self.scale * x as f64).round() as i32
     }
     fn area(&self) -> R {
-        R(
-            12,
-            self.unit(ui::ED_TOP) + 12,
-            (self.size.0 - 24).max(1),
-            (self.size.1 - self.unit(ui::ED_TOP + ui::ED_BOTTOM) - 24).max(1),
-        )
+        let logical = |n: i32| (n as f64 / self.scale) as i32;
+        let r = ui::bench(logical(self.size.0), logical(self.size.1)).area;
+        R(self.unit(r.0), self.unit(r.1), self.unit(r.2).max(1), self.unit(r.3).max(1))
     }
     fn selection(&self) -> R {
         self.anchor
@@ -339,6 +341,18 @@ impl App {
     }
     unsafe fn redraw(&self) {
         InvalidateRect(self.hwnd, null(), 0);
+    }
+    /// What the picture must fly from: a new capture reached the folder.
+    unsafe fn landed(&mut self) {
+        self.stage.motion.kick((Part::Fly, 0), ui::FLY_MS);
+        let still = self.stage.motion.reduced || self.stage.motion.instant;
+        self.stage.scene.act(scene::Act::Capture, still);
+    }
+    /// A clip was asked for: the button and the plates tell it.
+    unsafe fn clipped(&mut self) {
+        self.stage.motion.kick((Part::Flash, CLIP), ui::CLIP_MS);
+        let still = self.stage.motion.reduced || self.stage.motion.instant;
+        self.stage.scene.act(scene::Act::Clip, still);
     }
     unsafe fn layout(&mut self, b: R) {
         let hwnd = self.hwnd;
@@ -383,15 +397,13 @@ impl App {
             let work = rect(mi.rcWork);
             let (cw, ch) = if editing {
                 (
-                    self.unit(1160).min(work.2 - 64),
-                    self.unit(790).min(work.3 - 88),
+                    self.unit(ui::W).min(work.2 - 32),
+                    self.unit(ui::H).min(work.3 - 32),
                 )
             } else {
                 (self.unit(ui::W).min(work.2 - 16), self.unit(ui::H).min(work.3 - 48))
             };
-            let mut rc = R(0, 0, cw, ch).win();
-            AdjustWindowRectEx(&mut rc, style, 0, 0);
-            let r = rect(rc);
+            let r = outer((cw, ch), style);
             bounds = R(
                 work.0 + (work.2 - r.2) / 2,
                 work.1 + (work.3 - r.3) / 2,
@@ -411,7 +423,12 @@ impl App {
         let corner = if selecting { 1i32 } else { 2 };
         DwmSetWindowAttribute(hwnd, 33, (&corner as *const i32).cast(), 4);
         // Back from a capture, the home screen is where and how it was left.
-        let kept = self.home.as_ref().filter(|_| home).map(|h| {
+        // A capture opened from it is edited in the same place.
+        let same = |h: &&Home| {
+            let near = MonitorFromRect(&h.placement.rcNormalPosition, MONITOR_DEFAULTTONEAREST);
+            home || editing && near == MonitorFromRect(&b.win(), MONITOR_DEFAULTTONEAREST)
+        };
+        let kept = self.home.as_ref().filter(same).map(|h| {
             let mut p = h.placement;
             p.showCmd = if h.maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL } as _;
             p
@@ -572,18 +589,21 @@ impl App {
         recent::refresh(self.hwnd, self.cfg.shots.clone(), self.recent.clone().unwrap_or_default());
     }
     /// Opens one of the latest captures in the editor.
-    unsafe fn open_recent(&mut self, i: usize) {
+    unsafe fn open_recent(&mut self, i: usize, id: usize) {
         let Some(path) = self.recent.as_ref().and_then(|r| r.get(i)).map(|s| s.path.clone()) else { return };
         let Some(mut doc) = recent::whole(&path).and_then(|s| Doc::new(s)) else {
             // Moved or deleted meanwhile.
-            self.shake(recent::SHOT + i);
+            self.shake(id);
             self.look_again();
             return;
         };
         // The file is already on disk.
         doc.dirty = false;
         self.restore = true;
+        let from = self.hits.iter().rev().find(|h| h.0 == id).map(|h| h.1);
         self.edit(doc, capture::monitor(self.hwnd));
+        self.stage.from = from;
+        self.stage.motion.kick((Part::Open, 0), 260.);
     }
     unsafe fn request(&mut self, manual: bool) {
         if self.mode != Mode::Settings || self.waiting {
@@ -591,7 +611,8 @@ impl App {
         }
         self.restore = IsWindowVisible(self.hwnd) != 0;
         if manual || self.cfg.delay != 0 {
-            if manual || !self.cfg.quick {
+            // Windows takes a moment to clear it from the screen.
+            if manual || !self.cfg.quick || GetForegroundWindow() == self.hwnd {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
             self.waiting = true;
@@ -608,7 +629,9 @@ impl App {
         let fg = GetForegroundWindow();
         let m = capture::monitor(fg);
         self.single = capture::game(fg, m);
-        let b = if self.single { m } else { capture::desktop() };
+        // The button captures the screen where the app is.
+        let m = if shortcut || self.single { m } else { capture::monitor(self.hwnd) };
+        let b = if self.single || self.cfg.quick { m } else { capture::desktop() };
         // Never change visibility/focus until the game frame is in our own bitmap.
         let Some(shot) = capture::grab(fg, b, self.single) else {
             self.status = format!(
@@ -629,12 +652,26 @@ impl App {
             self.toast(News { topic: Topic::Fail, title, detail });
             return;
         };
-        if self.single && shortcut && self.cfg.quick {
+        if self.cfg.quick {
             let path = self.cfg.shots.join(self.cfg.name());
             let ok =
                 fs::create_dir_all(&self.cfg.shots).is_ok() && !path.exists() && shot.save(&path);
             self.status = format!("{}{}", self.cfg.s(if ok { 44 } else { 45 }), path.display());
             self.error = !ok;
+            // Not written: it opens in the editor, to be saved elsewhere. A game keeps the screen.
+            let kept = if ok || self.single { None } else { Doc::new(shot) };
+            if let Some(doc) = kept {
+                self.edit(doc, m);
+                self.toast(News { topic: Topic::Fail, title: self.studio.s(35).into(), detail: self.cfg.shots.display().to_string() });
+                self.redraw();
+                return;
+            }
+            // Back to where the button was pressed.
+            if self.restore && IsWindowVisible(self.hwnd) == 0 {
+                self.settings()
+            } else {
+                self.look_again();
+            }
             self.toast(News {
                 topic: if ok { Topic::Shot } else { Topic::Fail },
                 title: self.studio.s(if ok { 34 } else { 35 }).into(),
@@ -791,16 +828,21 @@ impl App {
         self.close_popup();
         self.close_picker();
         self.palette = None;
-        self.files = None;
         self.dialog = None;
         self.shot = None;
-        self.back = None;
+        // The editor gives way to the home screen in the same window.
+        let stays = show && self.mode == Mode::Editor && IsWindowVisible(self.hwnd) != 0;
+        if !stays {
+            self.back = None;
+        }
         self.stage.clear();
         self.doc = None;
         self.anchor = None;
         self.pan = None;
         self.mode = Mode::Settings;
-        ShowWindow(self.hwnd, SW_HIDE);
+        if !stays {
+            ShowWindow(self.hwnd, SW_HIDE);
+        }
         self.full = None;
         if show {
             self.settings()
@@ -808,7 +850,7 @@ impl App {
     }
     /// A card is open over the editor and takes the mouse and the keys.
     fn carded(&self) -> bool {
-        self.picker.is_some() || self.palette.is_some() || self.files.is_some()
+        self.picker.is_some() || self.palette.is_some() || self.asking
     }
     unsafe fn save_to(&mut self, path: &Path) {
         let Some(d) = self.doc.as_mut() else { return };
@@ -820,6 +862,7 @@ impl App {
         self.notice = format!("{}{}", self.cfg.s(if ok { 44 } else { 45 }), path.display());
         if ok {
             self.done(27);
+            self.stage.motion.kick((Part::Shot, 0), 720.);
         } else {
             let msg = self.notice.clone();
             self.warn(&msg);
@@ -849,7 +892,6 @@ impl App {
         self.close_popup();
         self.close_picker();
         self.close_palette();
-        self.close_files();
         self.dialog = Some(Dialog {
             title: "Suite Print".into(),
             body: msg.into(),
@@ -868,9 +910,8 @@ impl App {
             self.close_picker();
             return;
         }
-        if self.palette.is_some() || self.files.is_some() {
+        if self.palette.is_some() {
             self.close_palette();
-            self.close_files();
             return;
         }
         if self.dialog.is_some() {
@@ -976,6 +1017,11 @@ impl App {
             KillTimer(hwnd, METER);
         }
         self.meter = meter;
+        // Nothing is kept on the graphics card while a game has the screen.
+        if !seen {
+            self.stage.scene.rest();
+        }
+        self.studio.tick(hwnd, seen);
     }
     /// "Done" check mark over the button.
     fn done(&mut self, id: usize) {
@@ -998,12 +1044,26 @@ impl App {
         }
     }
     unsafe fn action(&mut self, id: usize) {
+        if self.asking {
+            return;
+        }
         let hwnd = self.hwnd;
         let mut pt = zeroed();
         GetCursorPos(&mut pt);
         let p = (pt.x, pt.y);
         if id == FULL && self.input.is_null() {
             self.toggle_full();
+            return;
+        }
+        if matches!(id, ui::WIN_MIN | ui::WIN_MAX | ui::WIN_CLOSE | ui::BACK) {
+            // Posted: these change the window, which calls back into the app.
+            let zoomed = IsZoomed(hwnd) != 0;
+            match id {
+                ui::WIN_MAX if self.full.is_some() => self.leave_full(),
+                ui::WIN_MIN => _ = PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as _, 0),
+                ui::WIN_MAX => _ = PostMessageW(hwnd, WM_SYSCOMMAND, if zoomed { SC_RESTORE } else { SC_MAXIMIZE } as _, 0),
+                _ => _ = PostMessageW(hwnd, WM_CLOSE, 0, 0),
+            }
             return;
         }
         if id == DIALOG_OK {
@@ -1021,7 +1081,6 @@ impl App {
         }
         if self.picker.is_some() && self.picker_action(id)
             || self.palette.is_some() && self.palette_action(id)
-            || self.files.is_some() && self.files_action(id)
         {
             return;
         }
@@ -1088,14 +1147,18 @@ impl App {
                     self.studio.invoke(id, hwnd, p, &self.cfg, false);
                     if ignored {
                     } else if id == CLIP && self.studio.replay {
-                        self.stage.motion.kick((Part::Flash, CLIP), 700.);
+                        self.clipped();
                     } else if self.studio.bad {
                         self.shake(id);
                     }
                 }
-                11 => {
+                11 | ui::AREA => {
                     self.cfg.quick = !self.cfg.quick;
                     self.persist("quick-save.txt", if self.cfg.quick { "1" } else { "" });
+                }
+                ui::PLATES => {
+                    let still = self.stage.motion.reduced || self.stage.motion.instant;
+                    self.stage.scene.tap(still);
                 }
                 13 => self.request(true),
                 ui::TOUR_OPEN => self.open_tour(),
@@ -1105,7 +1168,11 @@ impl App {
                 }
                 ui::TOUR_NEXT..=ui::TOUR_SKIP => self.tour_action(id),
                 recent::SHOT..recent::SHOT_END => {
-                    self.open_recent(id - recent::SHOT);
+                    self.open_recent(id - recent::SHOT, id);
+                    return;
+                }
+                ui::LATEST => {
+                    self.open_recent(0, id);
                     return;
                 }
                 49 => {
@@ -1164,6 +1231,15 @@ impl App {
             30 => {
                 self.open_palette();
                 return;
+            }
+            _ if (ui::STYLES..ui::STYLES + 4).contains(&id) => {
+                d.style = id - ui::STYLES;
+                d.restyle();
+            }
+            _ if (ui::MODES..ui::MODES + 2).contains(&id) => {
+                d.whole = id == ui::MODES + 1;
+                let prefs = d.brush_prefs();
+                self.persist("pincel.txt", &prefs);
             }
             70..=75 => self.set_ink(SWATCHES[id - 70], false),
             31 => {
@@ -1226,6 +1302,9 @@ impl App {
         self.redraw();
     }
     unsafe fn mouse_event(&mut self, msg: u32, p: P) {
+        if self.asking {
+            return;
+        }
         let prev = self.hit(self.mouse);
         self.mouse = p;
         if self.mode == Mode::Selection {
@@ -1267,9 +1346,6 @@ impl App {
             if self.pressed == FONT_BAR && msg == WM_MOUSEMOVE {
                 self.picker_drag(p.1);
             }
-            if self.pressed == ui::FILE_BAR && msg == WM_MOUSEMOVE {
-                self.files_drag(p.1);
-            }
             if matches!(self.pressed, ui::PAL_BOARD | ui::PAL_HUE) && matches!(msg, WM_MOUSEMOVE | WM_LBUTTONUP) {
                 self.palette_drag(self.pressed, p, msg == WM_MOUSEMOVE);
             }
@@ -1305,9 +1381,6 @@ impl App {
             if hit == FONT_BAR {
                 self.picker_drag(p.1);
             }
-            if hit == ui::FILE_BAR {
-                self.files_drag(p.1);
-            }
             if matches!(hit, ui::PAL_BOARD | ui::PAL_HUE) {
                 self.palette_drag(hit, p, true);
             }
@@ -1316,7 +1389,7 @@ impl App {
             }
             if hit != 0 {
                 self.tapped = Some((hit, std::time::Instant::now()));
-                if opens_menu(hit) {
+                if on_press(hit) {
                     self.action(hit);
                 } else {
                     self.pressed = hit;
@@ -1325,7 +1398,7 @@ impl App {
                 self.redraw();
                 return;
             }
-            if !self.input.is_null() || self.dialog.is_some() || self.files.is_some() {
+            if !self.input.is_null() || self.dialog.is_some() {
                 return;
             }
         }
@@ -1438,11 +1511,14 @@ impl App {
     unsafe fn choose_tab(&mut self, tab: usize) {
         if tab != self.tab {
             self.tab = tab;
-            self.stage.motion.kick((Part::Tab, 0), 140.);
+            self.stage.motion.kick((Part::Tab, 0), 110.);
             self.redraw();
         }
     }
     unsafe fn keyboard(&mut self, key: usize) {
+        if self.asking {
+            return;
+        }
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         if self.popup.is_some() {
             if key == 27 {
@@ -1458,10 +1534,6 @@ impl App {
             if key == 13 || key == 27 {
                 self.close_palette();
             }
-            return;
-        }
-        if self.files.is_some() {
-            self.files_key(key);
             return;
         }
         if self.dialog.is_some() {
@@ -1523,6 +1595,7 @@ impl App {
                 match key {
                     83 => self.action(27),
                     67 => self.action(26),
+                    90 if GetKeyState(VK_SHIFT as i32) < 0 => self.action(29),
                     90 => self.action(28),
                     89 => self.action(29),
                     48 => self.action(37),
@@ -1547,7 +1620,35 @@ impl App {
                 ui::paint(self, dc);
                 EndPaint(hwnd, &ps);
             }
+            // The window has no title bar of its own: the header takes its place.
+            WM_NCHITTEST if self.mode != Mode::Selection && self.full.is_none() => {
+                let on = DefWindowProcW(hwnd, msg, w, l);
+                if on != HTCLIENT as isize {
+                    return Some(on);
+                }
+                let mut p = POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 };
+                ScreenToClient(hwnd, &mut p);
+                let edge = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                if p.y < edge.min(self.unit(10)) && IsZoomed(hwnd) == 0 {
+                    return Some(match p.x {
+                        x if x < edge * 2 => HTTOPLEFT,
+                        x if x >= self.size.0 - edge * 2 => HTTOPRIGHT,
+                        _ => HTTOP,
+                    } as isize);
+                }
+                let head = p.y < self.unit(ui::HEADER) && self.hit((p.x, p.y)) == 0;
+                return Some(if head { HTCAPTION } else { HTCLIENT } as isize);
+            }
+            // A menu would stay behind while the window moves.
+            WM_NCLBUTTONDOWN if self.popup.is_some() || self.picker.is_some() || self.palette.is_some() => {
+                self.close_popup();
+                self.close_picker();
+                self.close_palette();
+            }
+            // No menu of Windows over the header.
+            WM_NCRBUTTONUP if w == HTCAPTION as usize => {}
             WM_CLOSE if self.studio.hot.draft.is_some() => self.edit_key(KEY_CANCEL, (0, 0)),
+            WM_CLOSE if self.asking => _ = SetForegroundWindow(GetLastActivePopup(hwnd)),
             WM_CLOSE => self.close(),
             WM_QUERYENDSESSION => return Some(1),
             WM_ENDSESSION if w != 0 => self.studio.end(hwnd),
@@ -1568,12 +1669,11 @@ impl App {
             WM_GETMINMAXINFO if self.mode == Mode::Settings && self.full.is_none() => {
                 // From the base: the scale grows with the window.
                 let least = |x: i32| (self.base * x as f64).round() as i32;
-                let mut rc = R(0, 0, least(HOME_MIN.0), least(HOME_MIN.1)).win();
-                AdjustWindowRectEx(&mut rc, GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, 0, 0);
+                let least = outer((least(HOME_MIN.0), least(HOME_MIN.1)), GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
                 let mut mi: MONITORINFO = zeroed();
                 mi.cbSize = size_of::<MONITORINFO>() as _;
                 GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
-                let (least, work) = (rect(rc), rect(mi.rcWork));
+                let work = rect(mi.rcWork);
                 let limits = &mut *(l as *mut MINMAXINFO);
                 limits.ptMinTrackSize = POINT { x: least.2.min(work.2), y: least.3.min(work.3) };
             }
@@ -1592,8 +1692,15 @@ impl App {
             specimen::DRAWN if self.mode == Mode::Editor => self.redraw(),
             recent::READY => {
                 if let Some(list) = recent::taken() {
+                    // Something newer than all that was here.
+                    let fresh = self.recent.as_ref().is_some_and(|old| {
+                        list.first().is_some_and(|n| old.iter().all(|o| o.path != n.path) && old.first().is_none_or(|o| n.newer(o)))
+                    });
                     self.recent = Some(list);
-                    if self.mode == Mode::Settings && self.tab == 0 {
+                    if fresh && self.mode == Mode::Settings && IsWindowVisible(hwnd) != 0 {
+                        self.landed();
+                    }
+                    if self.mode == Mode::Settings {
                         self.redraw();
                     }
                 }
@@ -1628,6 +1735,9 @@ impl App {
                 let action = self.studio.hot.action(w).unwrap();
                 self.studio.invoke(action, hwnd, (0, 0), &self.cfg, true);
                 self.answer_first();
+                if action == CLIP && self.studio.replay {
+                    self.clipped();
+                }
                 if self.mode == Mode::Settings {
                     self.redraw();
                 }
@@ -1644,10 +1754,15 @@ impl App {
                 return None;
             }
             WM_TIMER if w == POLL => {
+                let was = self.studio.shown();
                 self.studio.poll(hwnd);
-                if self.mode == Mode::Settings && IsWindowVisible(hwnd) != 0 {
+                if self.mode == Mode::Settings && was != self.studio.shown() {
                     self.redraw();
                 }
+            }
+            WM_TIMER if w == CLOCK => {
+                self.studio.turned();
+                self.redraw();
             }
             WM_HOTKEY if self.hot != 0 && w == self.hot as usize => {
                 self.studio.hot.draft = None;
@@ -1687,7 +1802,7 @@ impl App {
             }
             WM_MOUSEWHEEL if self.picker.is_some() => self.picker_wheel((w >> 16) as i16 > 0),
             WM_MOUSEWHEEL if self.palette.is_some() => {}
-            WM_MOUSEWHEEL if self.files.is_some() => self.files_wheel((w >> 16) as i16 > 0),
+            WM_MOUSEWHEEL if self.asking => {}
             WM_MOUSEWHEEL if self.mode == Mode::Editor => {
                 let (area, p, turn) = (self.area(), self.mouse, (w >> 16) as i16);
                 let closer = turn > 0;
@@ -1710,12 +1825,11 @@ impl App {
             WM_KEYDOWN => self.keyboard(w),
             WM_CHAR if self.picker.is_some() => self.picker_type(w),
             WM_CHAR if self.palette.is_some() => self.palette_type(w),
-            WM_CHAR if self.files.is_some() => self.files_type(w),
             ui::ANSWER => self.files_answer(),
             WM_SETCURSOR if (l & 0xffff) == HTCLIENT as isize => {
                 let cursor = if self.mode == Mode::Selection {
                     IDC_CROSS
-                } else if matches!(self.hit(self.mouse), FONT_CARD | ui::PAL_CARD | ui::FILE_CARD) {
+                } else if matches!(self.hit(self.mouse), FONT_CARD | ui::PAL_CARD) {
                     IDC_ARROW
                 } else if self.hit(self.mouse) > 0 {
                     IDC_HAND
@@ -1751,7 +1865,7 @@ impl App {
                 _ => {}
             },
             ui::PICK if self.mode == Mode::Settings && !self.waiting => match w {
-                REC..=FOLDER | MIC | 49 => {
+                REC..=FOLDER | PAUSE | MIC | 49 => {
                     self.action(w);
                     // "Game only" with no game asks the question here.
                     if self.studio.ask.is_some() {
@@ -1773,6 +1887,19 @@ thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     if msg == WM_ERASEBKGND {
         return 1;
+    }
+    if msg == WM_NCCALCSIZE && w != 0 && GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION {
+        // The whole window but its side borders is ours. The styles stay, so
+        // Windows still snaps, animates and shades it.
+        let area = &mut (*(l as *mut NCCALCSIZE_PARAMS)).rgrc[0];
+        let top = area.top;
+        let done = DefWindowProcW(hwnd, msg, w, l);
+        let over = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+        area.top = top + if IsZoomed(hwnd) != 0 { over } else { 0 };
+        if IsZoomed(hwnd) != 0 {
+            spare_taskbar(area);
+        }
+        return done;
     }
     if msg == WM_CTLCOLOREDIT {
         let dc = w as HDC;
@@ -1806,11 +1933,52 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isiz
     }
     DefWindowProcW(hwnd, msg, w, l)
 }
+/// A window over the whole screen would keep a hidden taskbar from coming up:
+/// it gets two pixels of its edge.
+unsafe fn spare_taskbar(area: &mut RECT) {
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as _;
+    GetMonitorInfoW(MonitorFromRect(area, MONITOR_DEFAULTTONEAREST), &mut mi);
+    for edge in [ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM] {
+        let mut bar: APPBARDATA = zeroed();
+        bar.cbSize = size_of::<APPBARDATA>() as _;
+        (bar.uEdge, bar.rc) = (edge, mi.rcMonitor);
+        if SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut bar) != 0 {
+            match edge {
+                ABE_LEFT => area.left += 2,
+                ABE_TOP => area.top += 2,
+                ABE_RIGHT => area.right -= 2,
+                _ => area.bottom -= 2,
+            }
+        }
+    }
+}
+/// The size of a window with `inner` left for the app. It has no title bar.
+unsafe fn outer(inner: P, style: u32) -> R {
+    let mut rc = R(0, 0, inner.0, inner.1).win();
+    AdjustWindowRectEx(&mut rc, style, 0, 0);
+    rc.top = 0;
+    rect(rc)
+}
+/// Whether the plates of the home screen are breathing: only while the window
+/// has the focus and nothing is over it.
+unsafe fn breathing(hwnd: HWND) -> bool {
+    let on = APP.with(|a| {
+        let app = a.try_borrow();
+        app.is_ok_and(|a| {
+            a.as_ref().is_some_and(|a| {
+                let open = a.popup.is_none() && a.dialog.is_none() && a.tour.is_none() && a.studio.hot.draft.is_none();
+                a.mode == Mode::Settings && open && !a.stage.motion.reduced && a.stage.scene.lively()
+            })
+        })
+    });
+    on && GetForegroundWindow() == hwnd && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
+}
 /// Whether the next frame would differ. A hidden window never animates.
 unsafe fn animating(hwnd: HWND) -> bool {
     let busy = APP.with(|a| {
         let app = a.try_borrow();
-        app.is_ok_and(|a| a.as_ref().is_some_and(|a| a.stage.motion.busy()))
+        app.is_ok_and(|a| a.as_ref().is_some_and(|a| a.stage.motion.busy() || a.mode == Mode::Settings && a.stage.scene.busy()))
     });
     busy && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
 }
@@ -1837,6 +2005,8 @@ thread_local! {static FRAMES: RefCell<Vec<std::time::Instant>> = RefCell::defaul
 /// Runs until the application quits.
 unsafe fn message_loop(hwnd: HWND) {
     let mut msg: MSG = zeroed();
+    // When the plates take their next breath.
+    let mut breath = std::time::Instant::now();
     loop {
         if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
             // With no visible part there is nothing to update: just wait.
@@ -1850,6 +2020,14 @@ unsafe fn message_loop(hwnd: HWND) {
             }
             if show || menu {
                 next_frame();
+            } else if breathing(hwnd) {
+                // Slow movement: half the frames look the same.
+                let left = breath.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
+                if left == 0 || MsgWaitForMultipleObjects(0, null(), 0, left, QS_ALLINPUT) == WAIT_TIMEOUT {
+                    breath = std::time::Instant::now() + std::time::Duration::from_millis(33);
+                    InvalidateRect(hwnd, null(), 0);
+                    UpdateWindow(hwnd);
+                }
             } else {
                 WaitMessage();
             }

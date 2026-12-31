@@ -24,7 +24,7 @@ Na primeira vez que o aplicativo abre, um tutorial de cinco passos mostra como c
 ## Capturar e editar
 
 - O atalho inicial é **Ctrl + Shift + S**. Para trocar, veja [Atalhos](#atalhos). As duas versões compartilham o atalho e a preferência de salvar diretamente.
-- **Selecionar área dentro do jogo** define o que o atalho faz em jogos em tela cheia. Ligado, o app congela a imagem e você arrasta para escolher a área; depois, o editor abre. Desligado, a tela inteira é salva direto em **Capturas**, sem sair do jogo. O jogo pode minimizar quando a seleção recebe o foco em tela cheia exclusiva.
+- **Selecionar área** (**Área** ou **Tela inteira** no botão principal) define o que o botão e o atalho fazem, dentro ou fora de jogos. Ligado, o app congela a imagem e você arrasta para escolher a área; depois, o editor abre. Desligado, a tela inteira é salva direto em **Capturas**, sem sair do jogo. O jogo pode minimizar quando a seleção recebe o foco em tela cheia exclusiva.
 - **Espaço** seleciona a imagem inteira. **Esc** ou o botão direito cancela o recorte. O tamanho exibido durante a seleção corresponde aos pixels de origem, inclusive quando o monitor está esticando a imagem.
 - O **temporizador** permite abrir menus antes da captura. Para capturar imediatamente, escolha **Sem atraso**.
 - Em **Desenhar**, escolha ponta redonda, quadrada, marca-texto ou tracejado e a espessura, de 1 a 100 pixels: arraste a bolinha da barra, e um círculo acima dela mostra o tamanho real do pincel na tela. A roda do mouse sobre a barra ajusta de 1 em 1. Com um desenho selecionado, a barra muda a espessura dele. O botão com a onda define a **suavização**: nenhuma, leve, média ou forte. Traços próximos formam um desenho só: um clique seleciona o desenho inteiro, e dois cliques selecionam só o traço sob o mouse, para mover, mudar a cor ou excluir sem mexer no resto. **Separar traços** desfaz a união de vez.
@@ -36,7 +36,7 @@ Na primeira vez que o aplicativo abre, um tutorial de cinco passos mostra como c
 - Para mexer em um texto ou imagem, clique nele com qualquer ferramenta: o editor troca de ferramenta sozinho. Com uma ferramenta de desenho, clicar seleciona e arrastar desenha por cima. Entre **Texto** e **Inserir imagem**, basta clicar no que você quer mexer. Para escrever sobre uma imagem, crie o texto fora dela e arraste. O texto usa as mesmas guias de centro da imagem.
 - O botão com o nome da fonte abre a lista de fontes instaladas. Digite para buscar, use a roda ou as setas para percorrer e clique para aplicar. Negrito, itálico, sublinhado, tachado e tamanho ficam na parte de baixo. **Esc** ou **Enter** fecha.
 - **Cor** abre o seletor: arraste no quadro e na faixa de cores, clique em uma cor pronta ou digite o código, como `2B65FF`. **Ctrl + V** cola um código. Com algo selecionado, a cor dele muda na hora, e **Ctrl + Z** desfaz a escolha inteira. **Esc**, **Enter** ou um clique fora fecham.
-- **Salvar PNG** e **Inserir imagem** abrem as pastas dentro do próprio aplicativo: os lugares ficam à esquerda, e **Backspace** (ao inserir) ou a seta sobem um nível. Ao salvar, digite o nome e pressione **Enter**. Se já existir um arquivo igual, o programa pede confirmação antes de substituir.
+- **Salvar PNG** e **Inserir imagem** abrem a janela de arquivos do Windows, já na pasta das capturas. Na próxima vez, ela abre na última pasta usada. Se já existir um arquivo com o mesmo nome, o Windows pergunta antes de substituir. A gravação e o replay continuam enquanto a janela está aberta.
 - **Ctrl + Z** desfaz, **Ctrl + Y** refaz, **Ctrl + C** copia a imagem final e **Ctrl + S** salva em PNG. A roda do mouse amplia ou reduz sempre a partir do centro, e a imagem não sai do lugar. Quando ela fica maior que a tela, o botão direito a arrasta até as bordas; **Ctrl + 0** ajusta a imagem. O zoom não altera a resolução salva.
 
 ## Atalhos
@@ -56,10 +56,13 @@ Se o codificador da placa falhar, o programa tenta o codificador de vídeo do Wi
 | Atalho global padrão | Função |
 | --- | --- |
 | Ctrl + Shift + F8 | Iniciar ou parar uma gravação |
+| Ctrl + Shift + F7 | Pausar ou continuar a gravação |
 | Ctrl + Shift + F9 | Ligar ou desligar o replay |
 | Ctrl + Shift + F10 | Salvar os últimos segundos do replay sem interrompê-lo |
 
 Para gravar uma partida completa, abra o jogo, pressione **Ctrl + Shift + F8** e repita ao terminar. Para salvar só as jogadas, ligue o replay antes de jogar. Ao iniciar, ele está desligado. Ajuste a duração entre 5 e 120 segundos pelo menu e pelos botões **−** e **+**. O replay funciona como o Instant Replay da NVIDIA: guarda sempre os últimos segundos na memória, sem parar e sem gravar no disco. Ao apertar **Ctrl + Shift + F10** a qualquer momento, o app salva esse trecho. Se o replay acabou de ser ligado, o clipe tem o que houver até ali. O MP4 usa uma lista de edição para começar no intervalo escolhido, com precisão de quadro. Salvar um clipe não interrompe nem reinicia o replay. Ao desligar o replay, o trecho em memória que não foi salvo é descartado.
+
+Durante a gravação, o botão **Pausar**, ao lado do relógio, segura o vídeo sem encerrá-lo; o atalho **Ctrl + Shift + F7** e o menu da bandeja fazem o mesmo. O relógio para, a bola volta a ser creme e nada entra no arquivo, nem imagem nem som. **Continuar** retoma no mesmo vídeo, sem buraco, em até um segundo: um som avisa quando a gravação voltou. O replay não é afetado pela pausa.
 
 Os modos podem funcionar juntos e compartilham uma sessão de codificação. Parar a gravação não desliga o replay. O painel e o menu da bandeja exibem os controles. Fechar o painel deixa o programa na bandeja. Para encerrar, escolha **Sair** e aguarde a finalização do MP4. Se o Windows for interrompido antes da finalização de uma gravação, um arquivo de recuperação .ts poderá permanecer na pasta de vídeos. Ao abrir de novo, o programa o transforma em MP4.
 

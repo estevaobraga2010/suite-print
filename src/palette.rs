@@ -113,8 +113,8 @@ impl Ui {
         let up = card.1 < p.anchor.1;
         let middle = (p.anchor.0 + p.anchor.2 / 2 - card.0) as f32 / card.2 as f32;
         let origin = (middle.clamp(0., 1.), if up { 1. } else { 0. });
-        round_argb(dc, R(card.0, card.1 + self.u(3), card.2, card.3), self.u(PANEL_RADIUS), 0x5000_0000, 0);
-        round_argb(dc, card, self.u(PANEL_RADIUS), 0xff00_0000 | PANEL, EDGE);
+        round_argb(dc, R(card.0, card.1 + self.u(3), card.2, card.3), self.u(CARD_RADIUS), 0x5000_0000, 0);
+        round_argb(dc, card, self.u(CARD_RADIUS), 0xff00_0000 | PANEL, EDGE);
         self.hits.clear();
         self.hits.push((PAL_CARD, card));
         let at = |ui: &Ui, x: i32, y: i32, w: i32, h: i32| {
@@ -132,7 +132,7 @@ impl Ui {
                 *kept = board(p.hsv[0], r.2, r.3).map(|s| (key, s));
             }
             if let Some((_, s)) = &*kept {
-                self.inlay(r, s, self.u(RADIUS));
+                self.inlay(r, s, self.u(KEY_RADIUS));
             }
         });
         let hold = |ui: &mut Ui, id: usize| {
@@ -157,13 +157,13 @@ impl Ui {
         self.knob(x, r.1 as f32 + r.3 as f32 / 2., to_rgb([p.hsv[0], 1., 1.]), t);
 
         // Typing always goes to the code, so it needs no click.
-        round_argb(dc, at(self, PAD, CODE_Y, 40, 40), self.u(RADIUS), 0xff00_0000 | ink, 0x50ff_ffff);
+        round_argb(dc, at(self, PAD, CODE_Y, 40, 40), self.u(KEY_RADIUS), 0xff00_0000 | ink, 0x50ff_ffff);
         let ok = 76;
         let field_w = inner - 48 - ok - 8;
         let field = at(self, PAD + 48, CODE_Y, field_w, 40);
         let edge = if p.typed.is_some() { 0xff00_0000 | ACCENT } else { EDGE };
         let edge = self.stage.motion.color((Part::Face, PAL_CARD), edge, 120.);
-        round_argb(dc, field, self.u(RADIUS), 0xff00_0000 | WELL, edge);
+        round_argb(dc, field, self.u(KEY_RADIUS), 0xff00_0000 | WELL, edge);
         let code = p.typed.clone().unwrap_or_else(|| format!("{ink:06X}"));
         let hash = self.width("#", BODY, true);
         label(dc, at(self, PAD + 60, CODE_Y, 20, 40), "#", self.u(BODY), true, MUTED, false);
@@ -197,7 +197,7 @@ impl Ui {
                 self.blob(square(half), half * 0.55 * k, ring);
                 self.blob(square(half - 2.5), (half * 0.55 - 1.5) * k, 0xff00_0000 | PANEL);
             }
-            self.blob(square(9.5), 5.5 * k, 0xff4a_4a52);
+            self.blob(square(9.5), 5.5 * k, 0xff4a_332c);
             self.blob(square(8.8), 5. * k, 0xff00_0000 | *c);
             self.settle();
         }

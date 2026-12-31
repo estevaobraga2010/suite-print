@@ -62,7 +62,7 @@ try {
     try {
         if((Get-FileHash -InputStream $payload).Hash -ne (Get-FileHash 'Suite Print.exe').Hash){throw 'Payload mismatch'}
     } finally { $payload.Dispose() }
-    Write-Host 'Suite Print 2.5.0 - OK'
+    Write-Host 'Suite Print 3.0.0 - OK'
 } finally {
     $env:PATH=$originalPath
     $env:CARGO_HOME=$originalCargo

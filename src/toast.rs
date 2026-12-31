@@ -1,12 +1,13 @@
-//! Short messages in the lower right corner of the window. Two at most, and
+//! Short messages at the top of the window, in the middle. Two at most, and
 //! only for what matters: recording, replay, saved files and failures.
 use super::*;
 use std::time::{Duration, Instant};
 
 pub const TOAST_TIMER: usize = 49;
 const LIMIT: usize = 2;
-const TW: i32 = 330;
-const TH: i32 = 64;
+const TH: i32 = 52;
+/// Between two of them.
+const APART: i32 = 8;
 
 /// A message about the same topic replaces the one on screen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,46 +92,43 @@ pub fn hit_id(id: usize) -> usize {
 }
 impl Ui {
     /// Returns the ids that have finished leaving.
-    pub(super) unsafe fn toasts(&mut self, list: &[Toast], editing: bool) -> Vec<usize> {
+    pub(super) unsafe fn toasts(&mut self, list: &[Toast]) -> Vec<usize> {
         let mut gone = vec![];
-        let (w, h) = (self.w as f64 / self.scale, self.h as f64 / self.scale);
-        // In the editor, above the bar and the line of guidance.
-        let base = h as i32 - 16 - TH - if editing { 74 } else { 0 };
+        let w = (self.w as f64 / self.scale) as i32;
         for (i, t) in list.iter().enumerate() {
-            // The newest is at the bottom and pushes the others up.
+            // The newest is at the top and pushes the others down.
             let slot = list[i + 1..].iter().filter(|t| !t.leaving).count() as i32;
-            let to = (slot * (TH + 10)) as f32;
+            let to = (slot * (TH + APART)) as f32;
             // Same curve and time as the entrance, so they never touch.
-            let up = self.stage.motion.to((Part::Place, hit_id(t.id)), to, 300., Curve::Out);
-            let up = if self.stage.motion.reduced { to } else { up };
-            let (on, ms) = if t.leaving { (0., 180.) } else { (1., 300.) };
+            let down = self.stage.motion.to((Part::Place, hit_id(t.id)), to, 300., Curve::Out);
+            let down = if self.stage.motion.reduced { to } else { down };
+            let (on, ms) = if t.leaving { (0., 140.) } else { (1., 220.) };
             let v = self.stage.motion.enter((Part::Toast, t.id), on, ms, Curve::Out);
             if t.leaving && v <= 0. {
                 gone.push(t.id);
                 continue;
             }
-            let mut r = self.r(w as i32 - 16 - TW, base, TW, TH);
-            r.1 -= (up * self.scale as f32).round() as i32;
+            let (cw, two) = self.toast_size(&t.news, w);
+            let mut r = self.r((w - cw) / 2, 14, cw, if two { TH + 12 } else { TH });
+            r.1 += (down * self.scale as f32).round() as i32;
             // The outline reaches one pixel out of the card.
             let all = R(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2);
             let Some(under) = grab(self.dc, all) else { continue };
-            self.card(r, &t.news);
+            self.card(r, &t.news, two);
             if !t.leaving {
                 self.hits.push((hit_id(t.id), r));
             }
             if v < 1. {
                 let Some(face) = grab(self.dc, all) else { continue };
                 under.draw(self.dc, all);
-                // Rises from below the edge; leaves with a small step down.
-                let way = if t.leaving { 14 } else { TH + 16 };
-                let way = if self.stage.motion.reduced { 0 } else { self.u(way) };
+                let way = if self.stage.motion.reduced { 0 } else { self.u(-12) };
                 let pose = Pose {
                     scale: 1.,
                     origin: (0., 0.),
                     shift: (0., (1. - v) * way as f32),
                     alpha: v,
                 };
-                compose(self.dc, all, &face, &under, pose, self.u(TILE_RADIUS) + 1);
+                compose(self.dc, all, &face, &under, pose, self.u(PANEL_RADIUS) + 1);
             }
         }
         self.stage.motion.forget(|k| {
@@ -138,7 +136,16 @@ impl Ui {
         });
         gone
     }
-    unsafe fn card(&self, r: R, news: &News) {
+    /// Width of a message, and whether the detail goes under the title.
+    unsafe fn toast_size(&self, news: &News, w: i32) -> (i32, bool) {
+        let title = self.width(&news.title, 17, true);
+        let detail = if news.detail.is_empty() { 0 } else { self.width(&news.detail, 15, false) };
+        // The buttons at both ends of the window stay in reach.
+        let most = (w - 320).clamp(320, 640);
+        let one = 18 + 28 + 13 + title + if detail > 0 { 12 + detail } else { 0 } + 24;
+        if one <= most { (one, false) } else { ((18 + 28 + 13 + title.max(detail) + 24).min(most), detail > 0) }
+    }
+    unsafe fn card(&self, r: R, news: &News, two: bool) {
         let (color, icon) = match news.topic {
             Topic::Rec => (REC_INK, Icon::Record),
             Topic::Replay => (LIVE_INK, Icon::Replay),
@@ -146,22 +153,17 @@ impl Ui {
             Topic::Shot => (ACCENT, Icon::Capture),
             Topic::Fail => (REC_INK, Icon::Alert),
         };
-        if self.vidro {
-            self.glass_at(r, TILE_RADIUS, Glass::Sheet, 1.);
-        } else {
-            round_argb(self.dc, r, self.u(TILE_RADIUS), 0xff00_0000 | TILE, EDGE);
-        }
-        let block = R(r.0 + self.u(12), r.1 + self.u(12), self.u(40), self.u(40));
-        self.pane(block, KEY_RADIUS, 0xff00_0000 | color);
-        self.icon(block, icon, 22, if color == ACCENT { FG } else { INK });
-        let (x, w) = (r.0 + self.u(64), r.2 - self.u(64 + 14));
-        if news.detail.is_empty() {
-            let line = R(x, r.1, w, r.3);
-            label(self.dc, line, &news.title, self.u(16), true, FG, false);
-        } else {
+        self.glass_at(r, PANEL_RADIUS, Glass::Sheet, 1.);
+        self.icon(R(r.0 + self.u(18), r.1, self.u(28), r.3), icon, 26, color);
+        let (x, w) = (r.0 + self.u(59), r.2 - self.u(59 + 16));
+        if two {
             let line = |y, h| R(x, r.1 + self.u(y), w, self.u(h));
-            label(self.dc, line(10, 24), &news.title, self.u(16), true, FG, false);
-            label(self.dc, line(33, 22), &news.detail, self.u(SMALL), false, MUTED, false);
+            label(self.dc, line(9, 24), &news.title, self.u(17), true, FG, false);
+            label(self.dc, line(33, 22), &news.detail, self.u(15), false, SOFT, false);
+        } else {
+            label(self.dc, R(x, r.1, w, r.3), &news.title, self.u(17), true, FG, false);
+            let from = self.u(self.width(&news.title, 17, true) + 12);
+            label(self.dc, R(x + from, r.1, w - from, r.3), &news.detail, self.u(15), false, SOFT, false);
         }
     }
 }

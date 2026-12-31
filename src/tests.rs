@@ -573,7 +573,7 @@ fn drawings_are_objects() {
             }
             (a.studio.lang, a.cfg.lang) = (1, 1);
             a.mode = Mode::Editor;
-            a.size = (1050, 650);
+            a.size = (1050, 720);
             let image = Surface::new(980, 454).unwrap();
             fill(image.dc, R(0, 0, 980, 454), 0x284453);
             a.doc = Doc::new(image);
@@ -587,7 +587,7 @@ fn drawings_are_objects() {
                 }
                 a.mouse_event(WM_LBUTTONUP, at(*points.last().unwrap()));
             };
-            let screen = Surface::new(1050, 650).unwrap();
+            let screen = Surface::new(1050, 720).unwrap();
             fs::create_dir_all("target/qa").unwrap();
             let shot = |a: &mut App, name: &str| {
                 ui::paint(a, screen.dc);
@@ -740,11 +740,11 @@ fn size_slider() {
             }
             (a.studio.lang, a.cfg.lang) = (1, 1);
             a.mode = Mode::Editor;
-            a.size = (1050, 650);
+            a.size = (1050, 720);
             let image = Surface::new(980, 454).unwrap();
             fill(image.dc, R(0, 0, 980, 454), 0x284453);
             a.doc = Doc::new(image);
-            let screen = Surface::new(1050, 650).unwrap();
+            let screen = Surface::new(1050, 720).unwrap();
             fs::create_dir_all("target/qa").unwrap();
             let shot = |a: &mut App, name: &str| {
                 ui::paint(a, screen.dc);
@@ -772,7 +772,7 @@ fn size_slider() {
             }
             shot(&mut a, "pen");
             // The circle has the colour and the size of the brush.
-            let bottom = 650 - ui::ED_FOOT - 36;
+            let bottom = ui::bench(1050, 720).dock.1 - 8;
             let ink = |p: P| screen.view()[(p.1 * 1050 + p.0) as usize] & 0xffffff;
             let middle = ball(d!());
             assert_eq!(ink((middle, bottom - last / 2)), SWATCHES[0]);
@@ -837,7 +837,7 @@ fn double_click_takes_one_line() {
             }
             (a.studio.lang, a.cfg.lang) = (1, 1);
             a.mode = Mode::Editor;
-            a.size = (1050, 650);
+            a.size = (1050, 720);
             let image = Surface::new(980, 454).unwrap();
             fill(image.dc, R(0, 0, 980, 454), 0x284453);
             a.doc = Doc::new(image);
@@ -855,7 +855,7 @@ fn double_click_takes_one_line() {
                 a.mouse_event(WM_LBUTTONDBLCLK, at(p));
                 a.mouse_event(WM_LBUTTONUP, at(p));
             };
-            let screen = Surface::new(1050, 650).unwrap();
+            let screen = Surface::new(1050, 720).unwrap();
             fs::create_dir_all("target/qa").unwrap();
             let shot = |a: &mut App, name: &str| {
                 ui::paint(a, screen.dc);
@@ -995,19 +995,18 @@ fn render_ui() {
             }
             gpu::pretend(None);
             ui::paint(&mut a, panel.dc);
-            for (i, y) in [252, 324, 396].into_iter().enumerate() {
-                assert_eq!(a.hit((330, y)), EDIT_KEY + i);
-                assert_eq!(a.hit((80, y)), REC + i);
+            for (i, x) in [80, 330, 520].into_iter().enumerate() {
+                assert_eq!(a.hit((x, 770)), REC + i);
             }
             // Every control that existed before the tabs must stay reachable, on
             // its tab. The selected half of a choice does not react.
-            let rail = [REC, REPLAY, CLIP, 13, 49, FOLDER];
+            let rail = [REC, REPLAY, CLIP, 13, ui::AREA, ui::WIN_MIN, ui::WIN_MAX, ui::WIN_CLOSE];
             let tabs: [&[usize]; 5] = [
-                &[ui::DELAY + 1, ui::DELAY + 2, ui::DELAY + 3, 11],
-                &[SIZE, FPS, RATE, RC],
+                &[ui::DELAY + 1, ui::DELAY + 2, ui::DELAY + 3, 11, 49],
+                &[SIZE, FPS, RATE, RC, FOLDER],
                 &[AUDIO, GAME, MIC, MICS],
-                &[LESS, LENGTH, MORE],
-                &[ROW_KEY + CAPTURE, ROW_KEY, ROW_KEY + 1, ROW_KEY + 2],
+                &[LESS, LENGTH, MORE, FOLDER],
+                &[ROW_KEY + CAPTURE, ROW_KEY, ROW_KEY + 1, ROW_KEY + 2, ROW_KEY + HOLD_KEY, ui::TOUR_OPEN],
             ];
             let delay = a.cfg.delay;
             a.cfg.delay = 0;
@@ -1017,7 +1016,7 @@ fn render_ui() {
                 for &id in own.iter().chain(&rail) {
                     let r = a.hits.iter().find(|(n, _)| *n == id).expect("control").1;
                     assert!(r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= ui::W && r.1 + r.3 <= ui::H);
-                    assert_eq!(a.hit((r.0 + r.2 / 2, r.1 + r.3 / 2)), id);
+                    assert_eq!(a.hit(if id == 13 { (r.0 + 60, r.1 + 30) } else { (r.0 + r.2 / 2, r.1 + r.3 / 2) }), id);
                 }
             }
             a.cfg.delay = delay;
@@ -1033,6 +1032,23 @@ fn render_ui() {
                 assert!(panel.save(Path::new(&format!("target/qa/live-{lang}.png"))));
             }
             a.studio.mic.pretend(0., true);
+            // On hold: the clock stands still beside the way to go on.
+            (a.studio.lang, a.cfg.lang) = (1, 1);
+            for (size, name) in [((ui::W, ui::H), "paused"), ((1920, 1009), "paused-wide"), ((900, 640), "paused-small")] {
+                a.size = size;
+                a.scale = ui::zoom(size, 1.);
+                (a.studio.rec, a.studio.replay, a.studio.ready) = (true, false, true);
+                a.studio.start = std::time::Instant::now() - std::time::Duration::from_secs(83);
+                let out = Surface::new(size.0, size.1).unwrap();
+                for on in [false, true] {
+                    a.studio.paused = on.then(std::time::Instant::now);
+                    ui::paint(&mut a, out.dc);
+                    assert!(a.hits.iter().any(|h| h.0 == PAUSE));
+                    let file = format!("target/qa/settings-{}{name}.png", if on { "" } else { "not-" });
+                    assert!(out.save(Path::new(&file)));
+                }
+            }
+            (a.size, a.scale, a.studio.paused) = ((ui::W, ui::H), 1., None);
             (a.studio.rec, a.studio.replay, a.studio.buffered) = (false, false, 0);
             (a.studio.lang, a.cfg.lang) = (1, 1);
             ui::paint(&mut a, panel.dc);
@@ -1059,7 +1075,7 @@ fn render_ui() {
             a.dialog = None;
             a.studio.hot.begin(1);
             ui::paint(&mut a, panel.dc);
-            assert_eq!(a.hit((80, 204)), 0);
+            assert_eq!(a.hit((80, 770)), 0);
             assert_eq!(a.hit((720, 615)), KEY_SAVE);
             assert!(panel.save(Path::new("target/qa/shortcut.png")));
             a.studio.hot.draft = None;
@@ -1369,7 +1385,7 @@ fn studio_hotkeys() {
         );
         assert!(!hwnd.is_null());
         let mut app = App::new(hwnd);
-        assert!((0..3).all(|i| app.studio.hot.active(i)));
+        assert!((0..4).all(|i| app.studio.hot.active(i)));
         let dir = std::env::current_dir()
             .unwrap()
             .join("target/qa")
@@ -1383,14 +1399,16 @@ fn studio_hotkeys() {
         app.studio.hot = VideoKeys::load(&dir);
         app.studio.hot.register(hwnd);
         let original = app.studio.hot.values;
-        for i in 0..3 {
+        let does = [REC, REPLAY, CLIP, PAUSE];
+        for i in 0..4 {
             app.action(EDIT_KEY + i);
-            app.capture_key(WM_HOTKEY, 0, (((VK_F19 as usize + i) << 16) | 3) as isize);
+            let key = [VK_F19, VK_F20, VK_F21, VK_F23][i] as usize;
+            app.capture_key(WM_HOTKEY, 0, ((key << 16) | 3) as isize);
             app.action(KEY_SAVE);
             assert!(app.studio.hot.draft.is_none());
             assert!(app.studio.hot.active(i));
-            assert_eq!(app.studio.hot.action(app.studio.hot.id(i)), Some(REC + i));
-            assert_eq!(app.studio.hot.action(REC + i), None);
+            assert_eq!(app.studio.hot.action(app.studio.hot.id(i)), Some(does[i]));
+            assert_eq!(app.studio.hot.action(does[i]), None);
         }
         let custom = app.studio.hot.values;
         assert_eq!(custom, VideoKeys::load(&dir).values);
@@ -1518,8 +1536,8 @@ fn studio_hotkeys() {
         app.studio.hot = VideoKeys::load(&dir);
         app.studio.hot.register(hwnd);
         assert_eq!(app.studio.hot.values, custom);
-        assert!((0..3).all(|i| app.studio.hot.active(i)));
-        for i in 0..3 {
+        assert!((0..4).all(|i| app.studio.hot.active(i)));
+        for i in 0..4 {
             app.action(EDIT_KEY + i);
             app.action(KEY_DEFAULT);
             app.capture_key(WM_KEYDOWN, VK_RETURN as usize, 0);
@@ -1531,6 +1549,7 @@ fn studio_hotkeys() {
             "atalho-gravacao.txt",
             "atalho-replay.txt",
             "atalho-clipe.txt",
+            "atalho-pausa.txt",
         ] {
             fs::remove_file(dir.join(file)).unwrap();
         }
@@ -2186,6 +2205,9 @@ fn full_screen_state() {
 }
 /// A hit may only sit on another when it is the shortcut on its own tile.
 fn apart(hits: &[(usize, R)], size: P, name: &str) {
+    // Zero is a place that only swallows the click.
+    let hits: Vec<_> = hits.iter().filter(|h| h.0 != 0).copied().collect();
+    let hits = &hits[..];
     for (i, (m, p)) in hits.iter().enumerate() {
         assert!(
             p.0 >= 0 && p.1 >= 0 && p.0 + p.2 <= size.0 && p.1 + p.3 <= size.1,
@@ -2196,7 +2218,8 @@ fn apart(hits: &[(usize, R)], size: P, name: &str) {
                 || q.0 + q.2 <= p.0
                 || p.1 + p.3 <= q.1
                 || q.1 + q.3 <= p.1;
-            let chip = (EDIT_KEY..=EDIT_LAST).contains(n) && *m + EDIT_KEY == REC + n;
+            // The front plate is the background of everything.
+            let chip = *m == 13 && [ui::AREA, ui::LATEST].contains(n) || *m == ui::PLATES;
             assert!(free || chip, "{m} overlaps {n}, {name}");
         }
     }
@@ -2445,6 +2468,8 @@ fn capture_shortcut_sheet() {
 unsafe fn run(a: &mut App, name: &str, area: R, change: &mut dyn FnMut(&mut App)) {
         let mut out = Surface::new(a.size.0, a.size.1).unwrap();
         a.stage.motion.instant = false;
+        // The plates keep their place in the breathing: `plates_move_and_rest` is about them.
+        a.stage.scene.fail();
         for _ in 0..200 {
             ui::paint(a, out.dc);
             if !a.stage.motion.busy() {
@@ -2467,7 +2492,7 @@ unsafe fn run(a: &mut App, name: &str, area: R, change: &mut dyn FnMut(&mut App)
             BitBlt(strip.dc, x, y, area.2, area.3, out.dc, area.0, area.1, SRCCOPY);
         }
         while a.stage.motion.busy() {
-            assert!(start.elapsed().as_secs() < 4, "{name} never ends");
+            assert!(start.elapsed().as_secs() < 4, "{name} never ends: {}", a.stage.motion.waiting());
             std::thread::sleep(std::time::Duration::from_millis(15));
             ui::paint(a, out.dc);
         }
@@ -2476,6 +2501,7 @@ unsafe fn run(a: &mut App, name: &str, area: R, change: &mut dyn FnMut(&mut App)
         assert!(between > 0, "{name} did not move");
         let settled = out.pixels().to_vec();
         a.stage = ui::Stage::new(Motion::new(true));
+        a.stage.scene.fail();
         ui::paint(a, out.dc);
         let off = settled.iter().zip(out.pixels()).filter(|(l, r)| **l != **r).count();
         assert_eq!(off, 0, "{name} rests on a different picture");
@@ -2498,24 +2524,26 @@ fn transitions_settle() {
             a.studio.start += std::time::Duration::from_secs(3600);
             fs::create_dir_all("target/qa").unwrap();
             a.size = (ui::W, ui::H);
-            let rail = R(10, 74, 380, 370);
+            let rail = R(20, 550, 620, 290);
             run(&mut a, "record", rail, &mut |a| a.studio.rec = true);
-            run(&mut a, "replay", R(10, 240, 380, 370), &mut |a| {
+            run(&mut a, "replay", rail, &mut |a| {
                 (a.studio.replay, a.studio.buffered) = (true, 12)
             });
             run(&mut a, "clip", rail, &mut |a| a.stage.motion.kick((Part::Flash, CLIP), 700.));
             run(&mut a, "stop", rail, &mut |a| {
                 (a.studio.rec, a.studio.replay) = (false, false)
             });
-            run(&mut a, "hover", rail, &mut |a| a.mouse = (80, 120));
-            run(&mut a, "ask", R(10, 430, 380, 300), &mut |a| a.studio.ask = Some(REPLAY));
-            run(&mut a, "ask-close", R(10, 430, 380, 300), &mut |a| a.studio.ask = None);
+            run(&mut a, "hover", rail, &mut |a| a.mouse = (120, 760));
+            run(&mut a, "ask", R(20, 370, 620, 190), &mut |a| a.studio.ask = Some(REPLAY));
+            run(&mut a, "ask-close", R(20, 370, 620, 190), &mut |a| a.studio.ask = None);
             run(&mut a, "press", rail, &mut |a| {
-                a.pressed = 13;
+                // What is under the mouse, as in a real click.
+                a.pressed = a.hit(a.mouse);
+                assert!(a.pressed != 0);
             });
             a.pressed = 0;
             a.mouse = (-1, -1);
-            let panel = R(390, 30, 730, 520);
+            let panel = R(645, 70, 475, 770);
             run(&mut a, "tab", panel, &mut |a| a.choose_tab(1));
             run(&mut a, "toggle", panel, &mut |a| {
                 a.studio.cfg.fps = 90 - a.studio.cfg.fps;
@@ -2623,11 +2651,11 @@ fn transitions_settle_editor() {
             run(&mut a, "size", all, &mut |a| on(a, &|d| { d.sizing = Some(false); d.size_to(60) }));
             run(&mut a, "size-end", all, &mut |a| on(a, &|d| d.size_end()));
             run(&mut a, "let-go", all, &mut |a| on(a, &|d| d.deselect()));
-            run(&mut a, "tool", R(0, 0, 420, 130), &mut |a| {
+            run(&mut a, "tool", R(0, 490, 1050, 140), &mut |a| {
                 a.doc.as_mut().unwrap().set(Tool::Text)
             });
-            run(&mut a, "ink", R(0, 560, 420, 70), &mut |a| a.doc.as_mut().unwrap().ink = SWATCHES[3]);
-            let area = R(200, 60, 480, 560);
+            run(&mut a, "ink", R(0, 490, 1050, 140), &mut |a| a.doc.as_mut().unwrap().ink = SWATCHES[3]);
+            let area = R(0, 60, 480, 560);
             run(&mut a, "fonts", area, &mut |a| a.open_picker());
             run(&mut a, "fonts-pick", area, &mut |a| {
                 let p = a.picker.as_ref().unwrap();
@@ -2637,17 +2665,11 @@ fn transitions_settle_editor() {
             });
             run(&mut a, "fonts-wheel", area, &mut |a| a.picker_wheel(false));
             run(&mut a, "fonts-close", area, &mut |a| a.close_picker());
-            let area = R(0, 240, 480, 390);
+            let area = R(540, 60, 340, 560);
             run(&mut a, "colour", area, &mut |a| a.open_palette());
             run(&mut a, "colour-pick", area, &mut |a| a.action(ui::PAL_READY + 4));
             run(&mut a, "colour-close", area, &mut |a| a.close_palette());
-            let all = R(60, 10, 940, 610);
-            run(&mut a, "files", all, &mut |a| {
-                a.open_files(true);
-                a.files_settle();
-            });
-            run(&mut a, "files-close", all, &mut |a| a.close_files());
-            let corner = R(690, 330, 360, 230);
+            let corner = R(275, 0, 500, 200);
             let news = |topic, title: &str, detail: &str| News {
                 topic,
                 title: title.into(),
@@ -2776,23 +2798,13 @@ fn readme_images() {
             let cfg = &mut a.studio.cfg;
             (cfg.seconds, cfg.fps, cfg.rate, cfg.game, cfg.res, cfg.vbr) = record::Config::parse_prefs("");
             a.studio.hot.values = std::array::from_fn(bindings::Binding::default_for);
-            a.studio.hot.register(null_mut());
-            assert!((0..3).all(|i| a.studio.hot.active(i)), "close Suite Print first");
+            a.studio.hot.pretend();
             (a.studio.lang, a.cfg.lang, a.cfg.quick) = (1, 1, false);
             (a.key, a.mods, a.error) = (83, 6, false);
             // Only for the picture: shown as registered.
             a.hot = 1;
             a.status = "Atalho ativo: Ctrl + Shift + S".into();
             a.studio.mic.device = Some(("x".into(), "Microfone USB".into()));
-            let icon = LoadImageW(
-                null_mut(),
-                wide("assets/SuitePrint.ico").as_ptr(),
-                IMAGE_ICON,
-                44,
-                44,
-                LR_LOADFROMFILE,
-            );
-            assert!(!icon.is_null());
             a.size = (ui::W, ui::H);
             let panel = Surface::new(ui::W, ui::H).unwrap();
             (a.studio.rec, a.studio.replay, a.studio.buffered) = (true, true, 30);
@@ -2802,12 +2814,11 @@ fn readme_images() {
             gpu::pretend(Some(gpu::Kind::Nvenc));
             a.tab = 1;
             ui::paint(&mut a, panel.dc);
-            // The icon resource only exists in the final executable.
-            fill(panel.dc, R(20, 20, 44, 44), 0);
-            DrawIconEx(panel.dc, 20, 20, icon, 44, 44, 0, null_mut(), DI_NORMAL);
             assert!(panel.save(Path::new("docs/images/gravando.png")));
-            DestroyIcon(icon);
-            a.studio.hot.release(null_mut());
+            (a.studio.rec, a.studio.replay, a.studio.mic.on, a.tab) = (false, false, false, 0);
+            let home = Surface::new(ui::W, ui::H).unwrap();
+            ui::paint(&mut a, home.dc);
+            assert!(home.save(Path::new("docs/images/inicio.png")));
 
             let mut d = Doc::new(Surface::new(960, 500).unwrap()).unwrap();
             d.insert_image_centered(Rc::new(Image::open(Path::new("assets/scene.png")).unwrap()));
@@ -2960,7 +2971,7 @@ fn editing_keys_wait_for_a_drag() {
                 UnregisterHotKey(null_mut(), a.hot);
             }
             a.mode = Mode::Editor;
-            a.size = (1050, 650);
+            a.size = (1050, 720);
             a.doc = Doc::new(Surface::new(400, 300).unwrap());
             let d = a.doc.as_mut().unwrap();
             d.set(Tool::Pen);
@@ -2970,6 +2981,175 @@ fn editing_keys_wait_for_a_drag() {
             a.doc.as_mut().unwrap().finish();
             a.keyboard(b'E' as usize);
             assert!(a.doc.as_ref().unwrap().tool == Tool::Eraser);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// What is around the picture keeps its colour while something is drawn or moved.
+#[test]
+fn drawing_keeps_the_background() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = editor_app((1050, 720), 1);
+            a.stage = ui::Stage::new(Motion::new(false));
+            let out = Surface::new(1050, 720).unwrap();
+            ui::paint(&mut a, out.dc);
+            let v = a.doc.as_ref().unwrap().view(a.area());
+            let spots = [(v.0 / 2, v.1 + 20), (v.0 / 2, v.1 + v.3 - 20)];
+            let rest = spots.map(|p| pixel(&out, p.0, p.1));
+            assert!(v.0 > 8 && rest.iter().all(|c| c & 0xff_ffff != 0));
+            for tool in [Tool::Pen, Tool::Arrow, Tool::Box] {
+                let d = a.doc.as_mut().unwrap();
+                d.set(tool);
+                d.start((50, 50));
+                d.motion((300, 200));
+                ui::paint(&mut a, out.dc);
+                assert_eq!(spots.map(|p| pixel(&out, p.0, p.1)), rest, "while drawing");
+                a.doc.as_mut().unwrap().finish();
+                ui::paint(&mut a, out.dc);
+                assert_eq!(spots.map(|p| pixel(&out, p.0, p.1)), rest, "let go");
+            }
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// Ctrl+Z goes back, Ctrl+Shift+Z and Ctrl+Y go forward.
+#[test]
+fn redo_keys() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = editor_app((1050, 720), 1);
+            let d = a.doc.as_mut().unwrap();
+            d.set(Tool::Pen);
+            d.start((10, 10));
+            d.motion((200, 200));
+            d.finish();
+            let hold = |keys: &[u16]| {
+                let mut state = [0u8; 256];
+                keys.iter().for_each(|k| state[*k as usize] = 0x80);
+                SetKeyboardState(state.as_ptr());
+            };
+            let layers = |a: &App| a.doc.as_ref().unwrap().layers.len();
+            for (redo, key) in [(vec![VK_CONTROL, VK_SHIFT], b'Z'), (vec![VK_CONTROL], b'Y')] {
+                assert_eq!(layers(&a), 1);
+                hold(&[VK_CONTROL]);
+                a.keyboard(b'Z' as usize);
+                assert_eq!(layers(&a), 0);
+                hold(&redo);
+                a.keyboard(key as usize);
+                hold(&[]);
+            }
+            assert_eq!(layers(&a), 1);
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// The clock asks for a frame right after each second turns, never late.
+#[test]
+fn clock_is_even() {
+    unsafe {
+        let hwnd = hidden_window();
+        let mut a = home_app(hwnd);
+        let studio = &mut a.studio;
+        studio.rec = true;
+        studio.start = std::time::Instant::now() - std::time::Duration::from_millis(400);
+        studio.tick(hwnd, true);
+        let mut msg = zeroed();
+        for second in 1..=3 {
+            while GetMessageW(&mut msg, hwnd, WM_TIMER, WM_TIMER) > 0 && msg.wParam != studio::CLOCK {}
+            let at = studio.start.elapsed().as_millis() as i32;
+            assert!((0..200).contains(&(at - second * 1000)), "second {second} shown at {at} ms");
+            studio.turned();
+            studio.tick(hwnd, true);
+        }
+        // Out of sight it asks for nothing.
+        studio.tick(hwnd, false);
+        assert_eq!(KillTimer(hwnd, studio::CLOCK), 0);
+        studio.hot.release(hwnd);
+        DestroyWindow(hwnd);
+    }
+}
+/// The clock stops with the recording and goes on without the time of the pause.
+#[test]
+fn pause_stops_the_clock() {
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+    unsafe {
+        let hwnd = hidden_window();
+        let mut a = home_app(hwnd);
+        let (prefs, studio) = (&a.cfg, &mut a.studio);
+        let ((tx, input), (notify, rx), (end, wait)) = (channel(), channel(), channel::<()>());
+        let handle = std::thread::spawn(move || _ = wait.recv());
+        // Nothing to hold yet: the shortcut says so.
+        studio.invoke(PAUSE, hwnd, (0, 0), prefs, true);
+        assert!(studio.paused.is_none() && std::mem::take(&mut studio.bad));
+        assert_eq!(std::mem::take(&mut studio.heard), [chime::Cue::Fail]);
+        studio.running = Some(record::Job { tx, rx, handle });
+        (studio.rec, studio.ready) = (true, true);
+        studio.start = Instant::now() - Duration::from_secs(10);
+        // A refusal from before does not make this button shake.
+        studio.bad = true;
+        studio.invoke(PAUSE, hwnd, (0, 0), prefs, false);
+        assert!(!studio.bad);
+        assert!(matches!(input.try_recv(), Ok(record::Action::Pause(true))));
+        let held = studio.clock();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(studio.clock(), held);
+        // It only runs again when the recorder says so, and one click is enough.
+        for _ in 0..2 {
+            studio.invoke(PAUSE, hwnd, (0, 0), prefs, false);
+        }
+        assert!(matches!(input.try_recv(), Ok(record::Action::Pause(false))) && input.try_recv().is_err());
+        assert_eq!(studio.clock(), held);
+        notify.send(record::Event::Resumed(Instant::now())).unwrap();
+        studio.poll(hwnd);
+        assert!(studio.paused.is_none() && studio.clock() - held < Duration::from_millis(60));
+        assert_eq!(studio.heard, [chime::Cue::Pause, chime::Cue::RecOn]);
+        // Stopped while on hold, the next one starts clean.
+        studio.invoke(PAUSE, hwnd, (0, 0), prefs, false);
+        studio.invoke(REC, hwnd, (0, 0), prefs, false);
+        assert!(!studio.rec && studio.paused.is_none());
+        drop(end);
+        studio.end(hwnd);
+        studio.hot.release(hwnd);
+        DestroyWindow(hwnd);
+    }
+}
+/// The light under the mouse fades out when it leaves, instead of vanishing.
+#[test]
+fn highlight_fades_out() {
+    unsafe {
+        let token = graphics();
+        {
+            let mut a = home_app(null_mut());
+            a.size = (ui::W, ui::H);
+            a.stage = ui::Stage::new(Motion::new(false));
+            a.stage.motion.reduced = false;
+            a.stage.scene.fail();
+            let mut out = Surface::new(a.size.0, a.size.1).unwrap();
+            let mut calm = |a: &mut App| {
+                for _ in 0..200 {
+                    ui::paint(a, out.dc);
+                    if !a.stage.motion.busy() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                out.pixels().to_vec()
+            };
+            let rest = calm(&mut a);
+            let r = a.hits.iter().find(|h| h.0 == REC).unwrap().1;
+            a.mouse = (r.0 + r.2 / 2, r.1 + r.3 / 2);
+            let lit = calm(&mut a);
+            a.mouse = (-1, -1);
+            ui::paint(&mut a, out.dc);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            ui::paint(&mut a, out.dc);
+            let leaving = out.pixels().to_vec();
+            assert!(lit != rest && leaving != rest && leaving != lit);
+            a.studio.hot.release(null_mut());
         }
         gp::GdiplusShutdown(token);
     }
@@ -2989,7 +3169,7 @@ fn caption_field_does_not_wrap() {
             }
             a.hwnd = hwnd;
             a.mode = Mode::Editor;
-            a.size = (1050, 650);
+            a.size = (1050, 720);
             a.doc = Doc::new(Surface::new(400, 300).unwrap());
             a.doc.as_mut().unwrap().set(Tool::Text);
             a.begin_text((100, 100));
@@ -3151,8 +3331,8 @@ fn colour_chooser() {
             a.action(30);
             ui::paint(&mut a, out.dc);
             let steps = a.doc.as_ref().unwrap().undo.len();
-            a.mouse_event(WM_LBUTTONDOWN, (900, 200));
-            a.mouse_event(WM_LBUTTONUP, (900, 200));
+            a.mouse_event(WM_LBUTTONDOWN, (90, 200));
+            a.mouse_event(WM_LBUTTONUP, (90, 200));
             assert!(a.palette.is_none());
             assert_eq!(a.doc.as_ref().unwrap().undo.len(), steps);
             // Inside the smallest window too.
@@ -3169,125 +3349,103 @@ fn colour_chooser() {
         gp::GdiplusShutdown(token);
     }
 }
-/// Saving and inserting through the card, with a real folder.
+/// Saving and inserting, with the answers the windows of Windows can give.
 #[test]
 fn file_chooser() {
     unsafe {
         let token = graphics();
         {
             let dir = std::env::current_dir().unwrap().join(format!("target/qa/files-{}", std::process::id()));
-            fs::create_dir_all(dir.join("Partidas")).unwrap();
-            fs::create_dir_all(dir.join("Área de treino")).unwrap();
-            for i in 0..14 {
-                let s = Surface::new(320, 180).unwrap();
-                fill(s.dc, R(0, 0, 320, 180), 0x203040 + i * 0x0a0806);
-                assert!(s.save(&dir.join(format!("Captura {i:02}.png"))));
-            }
-            fs::write(dir.join("notas.txt"), "x").unwrap();
             let mut a = editor_app((1050, 630), 1);
             a.cfg.shots = dir.clone();
-            let out = Surface::new(1050, 630).unwrap();
-            let enter = |a: &mut App| a.event(WM_KEYDOWN, 13, 0);
-            let write = |a: &mut App, text: &str| text.chars().for_each(|c| { a.event(WM_CHAR, c as usize, 0); });
-
-            // Save: the first letter replaces the suggested name.
+            let dirty = |a: &App| a.doc.as_ref().unwrap().dirty;
             a.doc.as_mut().unwrap().dirty = true;
             a.action(27);
-            a.files_settle();
-            ui::paint(&mut a, out.dc);
-            let (folder, names, name, _) = a.files_state();
-            assert_eq!(folder, dir);
-            assert_eq!(names[..2], ["Partidas", "Área de treino"], "folders first");
-            assert_eq!(names.len(), 16, "only folders and pictures");
-            assert!(!name.is_empty() && !name.ends_with(".png"));
-            write(&mut a, "jo?g:ada");
-            assert_eq!(a.files_state().2, "jogada");
-            enter(&mut a);
-            assert!(a.files.is_none() && dir.join("jogada.png").is_file());
-            assert!(!a.doc.as_ref().unwrap().dirty);
-            // The same name again: asks first, and typing takes the question back.
+            // The folder is there to be shown, and nothing else answers meanwhile.
+            assert!(a.asking && dir.is_dir());
+            let tool = a.doc.as_ref().unwrap().tool;
+            a.event(WM_KEYDOWN, b'E' as usize, 0);
+            a.action(ERASER);
+            a.event(WM_CLOSE, 0, 0);
+            assert!(a.doc.as_ref().unwrap().tool == tool && a.mode == Mode::Editor);
+            // Gave up: nothing is written, and the picture still counts as unsaved.
+            a.files_chosen(true, Ok(None));
+            assert!(!a.asking && dirty(&a) && fs::read_dir(&dir).unwrap().next().is_none());
             a.action(27);
-            a.files_settle();
-            write(&mut a, "jogada");
-            let before = fs::metadata(dir.join("jogada.png")).unwrap().modified().unwrap();
-            enter(&mut a);
-            assert!(a.files_state().3);
-            ui::paint(&mut a, out.dc);
-            write(&mut a, "2");
-            assert!(!a.files_state().3);
-            a.event(WM_CHAR, 8, 0);
-            enter(&mut a);
-            assert_eq!(fs::metadata(dir.join("jogada.png")).unwrap().modified().unwrap(), before);
-            enter(&mut a);
-            assert!(a.files.is_none());
-            assert!(fs::metadata(dir.join("jogada.png")).unwrap().modified().unwrap() >= before);
-            // An empty name is refused; Esc gives up and leaves the editor open.
+            a.files_chosen(true, Ok(Some(dir.join("jogada.png"))));
+            assert!(!a.asking && !dirty(&a) && dir.join("jogada.png").is_file());
+            // A folder that cannot be written to and an error of Windows are told.
             a.action(27);
-            a.files_settle();
-            a.event(WM_CHAR, 8, 0);
-            enter(&mut a);
-            assert!(a.files.is_some());
-            a.event(WM_KEYDOWN, 27, 0);
-            assert!(a.files.is_none() && a.doc.is_some() && a.dialog.is_none());
+            a.files_chosen(true, Ok(Some(dir.join("nada/x.png"))));
+            assert!(a.dialog.take().is_some());
+            a.action(27);
+            a.files_chosen(true, Err(0x3002));
+            assert!(a.dialog.take().unwrap().body.contains("0x3002"));
 
-            // Insert: into a folder with Enter, back up, then a picture with two clicks.
-            a.action(25);
-            a.files_settle();
-            a.event(WM_KEYDOWN, 40, 0);
-            enter(&mut a);
-            a.files_settle();
-            assert_eq!(a.files_state().0, dir.join("Partidas"));
-            ui::paint(&mut a, out.dc);
-            assert!(out.save(Path::new("target/qa/files-empty.png")));
-            a.event(WM_CHAR, 8, 0);
-            a.files_settle();
-            assert_eq!(a.files_state().0, dir);
-            ui::paint(&mut a, out.dc);
             let layers = a.doc.as_ref().unwrap().layers.len();
-            let r = a.hits.iter().find(|h| h.0 == ui::FILE_ITEM + 4).unwrap().1;
-            let p = (r.0 + r.2 / 2, r.1 + r.3 / 2);
-            for i in 0..2 {
-                a.mouse_event(WM_LBUTTONDOWN, p);
-                a.mouse_event(WM_LBUTTONUP, p);
-                if i == 0 {
-                    a.files_settle();
-                    ui::paint(&mut a, out.dc);
-                }
-            }
-            assert!(a.files.is_none());
+            a.action(25);
+            a.files_chosen(false, Ok(Some(dir.join("jogada.png"))));
             assert_eq!(a.doc.as_ref().unwrap().layers.len(), layers + 1);
-
-            // Every language, both kinds, and the smallest window.
-            for lang in 0..5 {
-                for (size, tag) in [((1050, 630), ""), ((890, 390), "-low"), ((700, 450), "-small")] {
-                    let mut a = editor_app(size, lang);
-                    a.cfg.shots = dir.clone();
-                    let out = Surface::new(size.0, size.1).unwrap();
-                    for save in [false, true] {
-                        a.open_files(save);
-                        a.files_settle();
-                        a.files_key(34);
-                        a.files_key(34);
-                        a.files_settle();
-                        if save {
-                            a.files_key(13);
-                            assert!(a.files_state().3, "asks before replacing");
-                        }
-                        a.files_pretend("C:\\Users\\Estevão\\Pictures\\Suite Print\\Campeonato de dezembro");
-                        ui::paint(&mut a, out.dc);
-                        let kind = if save { "save" } else { "open" };
-                        assert!(out.save(Path::new(&format!("target/qa/files-{kind}{tag}-{lang}.png"))));
-                        for (id, r) in &a.hits {
-                            assert!(r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= size.0 && r.1 + r.3 <= size.1, "{id} outside");
-                        }
-                    }
-                }
-            }
-            // A folder that is gone says so instead of looking empty.
-            a.open_files(false);
-            a.files_settle();
-            a.close_files();
             fs::remove_dir_all(&dir).unwrap();
+        }
+        gp::GdiplusShutdown(token);
+    }
+}
+/// The real window of Windows, on the screen for a moment, confirmed by itself.
+#[test]
+#[ignore = "opens the save window of Windows on the screen"]
+fn windows_chooser() {
+    unsafe extern "system" fn find(h: HWND, to: isize) -> i32 {
+        let to = &mut *(to as *mut [HWND; 2]);
+        if GetWindow(h, GW_OWNER) == to[0] && IsWindowVisible(h) != 0 {
+            to[1] = h;
+        }
+        1
+    }
+    unsafe {
+        let token = graphics();
+        {
+            let hwnd = hidden_window();
+            let dir = std::env::current_dir().unwrap().join(format!("target/qa/windows-{}", std::process::id()));
+            let mut a = editor_app((1050, 630), 1);
+            (a.hwnd, a.cfg.shots) = (hwnd, dir.clone());
+            ui::REAL.set(true);
+            let home = std::env::current_dir().unwrap();
+            a.action(27);
+            let (began, mut seen) = (std::time::Instant::now(), None);
+            while a.asking {
+                assert!(began.elapsed().as_secs() < 15, "nobody answered");
+                let mut msg = zeroed();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                let mut at = [hwnd, null_mut()];
+                EnumWindows(Some(find), &mut at as *mut _ as isize);
+                if seen.is_none() && !at[1].is_null() {
+                    seen = Some(std::time::Instant::now());
+                }
+                if seen.is_some_and(|s| s.elapsed().as_millis() > 1800) && !at[1].is_null() {
+                    let mut r = zeroed();
+                    GetWindowRect(at[1], &mut r);
+                    let shot = Surface::new(r.right - r.left, r.bottom - r.top).unwrap();
+                    let dc = GetDC(null_mut());
+                    BitBlt(shot.dc, 0, 0, shot.w, shot.h, dc, r.left, r.top, SRCCOPY);
+                    ReleaseDC(null_mut(), dc);
+                    assert!(shot.save(&home.join("target/qa/windows-save.png")));
+                    PostMessageW(at[1], WM_COMMAND, IDOK as usize, 0);
+                    seen = Some(std::time::Instant::now());
+                }
+                a.files_answer();
+                Sleep(10);
+            }
+            ui::REAL.set(false);
+            assert!(IsWindowEnabled(hwnd) != 0 && std::env::current_dir().unwrap() == home);
+            let made: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|f| f.file_name()).collect();
+            println!("saved {made:?}");
+            assert!(a.dialog.is_none(), "{}", a.dialog.unwrap().body);
+            assert_eq!(made.len(), 1);
+            fs::remove_dir_all(&dir).unwrap();
+            DestroyWindow(hwnd);
         }
         gp::GdiplusShutdown(token);
     }
@@ -3367,9 +3525,6 @@ fn card_pace() {
                     a.palette_drag(ui::PAL_HUE, (r.0 + r.2 * i / 40, r.1), true)
                 });
                 a.close_palette();
-                time(&mut a, "files open", &mut |a, i| if i == 0 { a.open_files(false); a.files_settle() });
-                time(&mut a, "files idle", &mut |a, i| a.files_wheel(i % 8 > 3));
-                a.close_files();
             }
         }
         gp::GdiplusShutdown(token);
@@ -3400,7 +3555,8 @@ fn tutorial() {
                         ui::paint(&mut a, out.dc);
                         let name = format!("{lang}-{}-{page}", size.0);
                         apart(&a.hits, size, &name);
-                        assert_eq!(a.hits.len(), if page == 0 || page + 1 == ui::PAGES { 2 } else { 3 });
+                        // The three buttons of the window stay in reach.
+                        assert_eq!(a.hits.len(), 3 + if page == 0 || page + 1 == ui::PAGES { 2 } else { 3 });
                         if a.stage.overflow {
                             wrong.push(name.clone());
                         }
@@ -3508,23 +3664,24 @@ fn question_is_centred() {
                 ui::paint(&mut a, out.dc);
                 let u = |n: f64| (n * a.scale).round() as i32;
                 let r = a.hits.iter().find(|h| h.0 == ui::HELP + 2).unwrap().1;
-                // The circle ends 4 units before the area that takes the click.
-                let side = u(21.);
-                let dot = R(r.0 + r.2 - u(4.) - side, r.1 + (r.3 - side) / 2, side, side);
+                // The circle ends 3 units before the area that takes the click.
+                let side = u(22.);
+                let dot = R(r.0 + r.2 - u(3.) - side, r.1 + (r.3 - side) / 2, side, side);
                 let cut = R(dot.0 - 3, dot.1 - 3, side + 6, side + 6);
                 let near = out.crop(cut).unwrap();
-                let weigh = |least: u32| {
+                let weigh = |channel: u32, least: u32| {
                     let (mut x1, mut y1, mut x2, mut y2) = (i32::MAX, i32::MAX, 0, 0);
                     for (i, p) in near.view().iter().enumerate() {
-                        if p & 255 >= least {
+                        if p >> channel & 255 >= least {
                             let (x, y) = (i as i32 % near.w, i as i32 / near.w);
                             (x1, y1, x2, y2) = (x1.min(x), y1.min(y), x2.max(x), y2.max(y));
                         }
                     }
                     (x1 + x2, y1 + y2)
                 };
-                // Twice the middle of the circle and of the mark inside it.
-                let (circle, mark) = (weigh(0x36), weigh(0x90));
+                // Twice the middle of the circle and of the mark inside it. The
+                // sheet behind has red but almost no green.
+                let (circle, mark) = (weigh(8, 0x22), weigh(0, 0x90));
                 let big = Surface::new(near.w * 12, near.h * 12).unwrap();
                 StretchBlt(big.dc, 0, 0, big.w, big.h, near.dc, 0, 0, near.w, near.h, SRCCOPY);
                 assert!(big.save(Path::new(&format!("target/qa/question-{}.png", size.0))));

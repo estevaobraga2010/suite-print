@@ -19,6 +19,11 @@ pub struct Shot {
     stamp: SystemTime,
     face: Vec<u32>,
 }
+impl Shot {
+    pub fn newer(&self, other: &Shot) -> bool {
+        self.stamp > other.stamp
+    }
+}
 static DONE: Mutex<Option<Vec<Arc<Shot>>>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static AGAIN: AtomicBool = AtomicBool::new(false);
@@ -106,10 +111,6 @@ unsafe fn painted(im: *mut gp::GpImage, size: (i32, i32), r: R) -> Option<Surfac
     gp::GdipDeleteGraphics(g);
     ok.then_some(s)
 }
-/// One picture outside the list, to be shown by itself.
-pub unsafe fn one(path: &Path) -> Option<Arc<Shot>> {
-    small(path).map(|face| Arc::new(Shot { path: path.into(), stamp: SystemTime::UNIX_EPOCH, face }))
-}
 /// The middle of the picture, filling 16:9.
 unsafe fn small(path: &Path) -> Option<Vec<u32>> {
     with_file(path, |im, w, h| {
@@ -131,12 +132,15 @@ pub unsafe fn whole(path: &Path) -> Option<Surface> {
 unsafe fn rounded(shot: &Shot, w: i32, h: i32, radius: i32) -> Option<Surface> {
     let mut s = Surface::new(w, h)?;
     let (half_w, half_h, r) = (w as f32 / 2., h as f32 / 2., radius as f32);
+    // The middle of the picture with the shape of the place.
+    let (cw, ch) = if W * h > H * w { (H * w / h, H) } else { (W, W * h / w) };
+    let (cx, cy) = ((W - cw) / 2, (H - ch) / 2);
     for (j, row) in s.pixels().chunks_exact_mut(w as usize).enumerate() {
         let j = j as i32;
-        let (y0, y1) = (j * H / h, ((j + 1) * H / h).max(j * H / h + 1));
+        let (y0, y1) = (cy + j * ch / h, cy + ((j + 1) * ch / h).max(j * ch / h + 1));
         for (i, out) in row.iter_mut().enumerate() {
             let i = i as i32;
-            let (x0, x1) = (i * W / w, ((i + 1) * W / w).max(i * W / w + 1));
+            let (x0, x1) = (cx + i * cw / w, cx + ((i + 1) * cw / w).max(i * cw / w + 1));
             let mut sum = [0u32; 3];
             for y in y0..y1 {
                 for p in &shot.face[(y * W + x0) as usize..(y * W + x1) as usize] {
@@ -185,6 +189,39 @@ pub unsafe fn draw(dc: HDC, shot: &Arc<Shot>, r: R, radius: i32) {
             GdiAlphaBlend(dc, r.0, r.1, r.2, r.3, s.dc, 0, 0, r.2, r.3, over);
         }
     });
+}
+/// The picture at a size that changes every frame: quick instead of smooth.
+pub unsafe fn fly(dc: HDC, shot: &Shot, r: R, radius: i32, alpha: f32) {
+    if r.2 < 2 || r.3 < 2 {
+        return;
+    }
+    let Some(mut s) = Surface::new(r.2, r.3) else { return };
+    let (hw, hh, k) = (r.2 as f32 / 2., r.3 as f32 / 2., radius as f32);
+    // Fills the shape without stretching the picture.
+    let step = (W as f32 / r.2 as f32).min(H as f32 / r.3 as f32);
+    let (ox, oy) = ((W as f32 - step * r.2 as f32) / 2., (H as f32 - step * r.3 as f32) / 2.);
+    for (j, row) in s.pixels().chunks_exact_mut(r.2 as usize).enumerate() {
+        let y = ((oy + (j as f32 + 0.5) * step) as i32).clamp(0, H - 1);
+        let qy = (j as f32 + 0.5 - hh).abs() - hh + k;
+        for (i, p) in row.iter_mut().enumerate() {
+            let x = ((ox + (i as f32 + 0.5) * step) as i32).clamp(0, W - 1);
+            let mut a = 255;
+            if qy > 0. {
+                let qx = (i as f32 + 0.5 - hw).abs() - hw + k;
+                if qx > 0. {
+                    a = ((k + 0.5 - qx.hypot(qy)).clamp(0., 1.) * 255.) as u32;
+                }
+            }
+            *p = a << 24 | blend(0, shot.face[(y * W + x) as usize], a + (a >> 7)) & 0xff_ffff;
+        }
+    }
+    let over = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: (alpha.clamp(0., 1.) * 255.) as u8,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    GdiAlphaBlend(dc, r.0, r.1, r.2, r.3, s.dc, 0, 0, r.2, r.3, over);
 }
 /// Drawn pictures for the tests: never the ones of whoever runs them.
 #[cfg(test)]

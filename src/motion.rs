@@ -44,6 +44,16 @@ pub enum Part {
     Tour,
     /// Something was selected (0) or let go (1).
     Pick,
+    /// A new capture on its way to the home screen.
+    Fly,
+    /// The editor opening from a small picture.
+    Open,
+    /// The corners that close when a picture is saved.
+    Shot,
+    /// One screen giving way to another.
+    Fade,
+    /// A font name taking the place of the interface font.
+    Sample,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Curve {
@@ -53,6 +63,9 @@ pub enum Curve {
     Out,
     /// Things that travel across the screen. Skipped with reduced motion.
     InOut,
+    /// Answers the mouse by moving: off at once, then slows into place. Skipped
+    /// with reduced motion.
+    Glide,
     /// Goes slightly past the target and returns. Only for rare, playful moments.
     Back,
 }
@@ -60,7 +73,7 @@ impl Curve {
     pub fn at(self, t: f32) -> f32 {
         let (x1, y1, x2, y2) = match self {
             Curve::Ease => (0.25, 0.1, 0.25, 1.0),
-            Curve::Out => (0.23, 1.0, 0.32, 1.0),
+            Curve::Out | Curve::Glide => (0.23, 1.0, 0.32, 1.0),
             Curve::InOut => (0.77, 0.0, 0.175, 1.0),
             Curve::Back => (0.34, 1.56, 0.64, 1.0),
         };
@@ -135,12 +148,17 @@ impl Motion {
         !self.instant
             && (self.hold.is_some() || self.tracks.values().any(|t| t.time(self.now) < 1.0))
     }
+    #[cfg(test)]
+    pub fn waiting(&self) -> String {
+        let left: Vec<_> = self.tracks.iter().filter(|(_, t)| t.time(self.now) < 1.0).map(|(k, t)| (k, t.to)).collect();
+        format!("{left:?} {:?}", self.hold)
+    }
     /// Keeps frames coming until `until`.
     pub fn keep(&mut self, until: Instant) {
         self.hold = Some(self.hold.map_or(until, |t| t.max(until)));
     }
     fn drive(&mut self, key: Key, first: [f32; 4], to: [f32; 4], ms: f32, curve: Curve) -> [f32; 4] {
-        if self.instant || self.reduced && curve == Curve::InOut {
+        if self.instant || self.reduced && matches!(curve, Curve::InOut | Curve::Glide) {
             return to;
         }
         let now = self.now;

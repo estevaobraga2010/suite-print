@@ -1,12 +1,17 @@
 use super::*;
 
 pub const EDIT_KEY: usize = 140;
-pub const EDIT_LAST: usize = EDIT_KEY + 2;
-/// The shortcut buttons of the tabs: the three of video, then capture.
+pub const EDIT_LAST: usize = EDIT_KEY + 3;
+/// The shortcut buttons of the tabs: the four of video, then capture.
 pub const ROW_KEY: usize = 160;
 pub const ROW_LAST: usize = ROW_KEY + CAPTURE;
-/// Index of the capture shortcut in the editor, after the three of video.
-pub const CAPTURE: usize = 3;
+/// Index of the pause among the shortcuts of video.
+pub const HOLD_KEY: usize = 3;
+/// Index of the capture shortcut in the editor, after the four of video.
+pub const CAPTURE: usize = 4;
+/// What each shortcut of video does. Their hotkey ids are these, or `+ 200` after
+/// a rebind.
+const ACTIONS: [usize; 4] = [REC, REPLAY, CLIP, PAUSE];
 pub const KEY_CTRL: usize = 150;
 pub const KEY_ALT: usize = 151;
 pub const KEY_SHIFT: usize = 152;
@@ -16,10 +21,11 @@ pub const KEY_CANCEL: usize = 155;
 pub const KEY_SAVE: usize = 156;
 /// Listens for the shortcut again.
 pub const KEY_RECORD: usize = 157;
-const FILES: [&str; 3] = [
+const FILES: [&str; 4] = [
     "atalho-gravacao.txt",
     "atalho-replay.txt",
     "atalho-clipe.txt",
+    "atalho-pausa.txt",
 ];
 
 pub fn names(index: usize, lang: usize) -> &'static str {
@@ -73,8 +79,13 @@ pub fn names(index: usize, lang: usize) -> &'static str {
             "どのキーでも使えます。Ctrl、Alt、Shift との組み合わせも可能です。",
         ],
         ["Or choose here", "Ou escolha por aqui", "Или выберите здесь", "或在此选择", "またはここで選択"],
+        ["Pause", "Pausa", "Пауза", "暂停", "一時停止"],
     ];
     STRINGS[index][lang]
+}
+/// Name of a shortcut of video.
+pub fn key_title(index: usize, lang: usize) -> &'static str {
+    names(if index == HOLD_KEY { 13 } else { index }, lang)
 }
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Binding {
@@ -85,7 +96,8 @@ impl Binding {
     pub fn default_for(index: usize) -> Self {
         Self {
             mods: MOD_CONTROL | MOD_SHIFT,
-            key: VK_F8 as u32 + index as u32,
+            // F8 to F10 came first; the pause took the one beside them.
+            key: if index == HOLD_KEY { VK_F7 as u32 } else { VK_F8 as u32 + index as u32 },
         }
     }
     fn from_file(dir: &Path, index: usize) -> Self {
@@ -135,21 +147,21 @@ impl Draft {
     }
 }
 pub struct VideoKeys {
-    pub values: [Binding; 3],
-    ids: [usize; 3],
+    pub values: [Binding; 4],
+    ids: [usize; 4],
     pub draft: Option<Draft>,
 }
 impl VideoKeys {
     pub fn load(dir: &Path) -> Self {
         Self {
             values: std::array::from_fn(|i| Binding::from_file(dir, i)),
-            ids: [0; 3],
+            ids: [0; 4],
             draft: None,
         }
     }
     pub unsafe fn register(&mut self, h: HWND) {
         for (i, b) in self.values.iter().enumerate() {
-            let id = REC + i;
+            let id = ACTIONS[i];
             if RegisterHotKey(h, id as i32, b.mods | MOD_NOREPEAT, b.key) != 0 {
                 self.ids[i] = id;
             }
@@ -170,7 +182,12 @@ impl VideoKeys {
         self.ids
             .iter()
             .position(|v| id != 0 && *v == id)
-            .map(|i| REC + i)
+            .map(|i| ACTIONS[i])
+    }
+    /// As registered, even with the app open.
+    #[cfg(test)]
+    pub fn pretend(&mut self) {
+        self.ids = ACTIONS;
     }
     #[cfg(test)]
     pub fn id(&self, i: usize) -> usize {
@@ -199,17 +216,17 @@ impl VideoKeys {
                 .iter()
                 .enumerate()
                 .find(|(i, k)| *i != index && **k == b)
-                .map(|(i, _)| names(i, lang))
+                .map(|(i, _)| key_title(i, lang))
         };
         if let Some(other) = other {
             return Err(format!("{} • {other}", names(6, lang)));
         }
         let old = self.ids[index];
         let keep = old != 0 && self.values[index] == b;
-        let next = if old == REC + index {
-            REC + index + 200
+        let next = if old == ACTIONS[index] {
+            ACTIONS[index] + 200
         } else {
-            REC + index
+            ACTIONS[index]
         };
         if !keep && RegisterHotKey(h, next as i32, b.mods | MOD_NOREPEAT, b.key) == 0 {
             return Err(cfg.s(9).into());
@@ -302,7 +319,7 @@ impl App {
                         self.studio.bad = false;
                         self.studio.note = format!(
                             "{}: {}{}",
-                            names(index, self.cfg.lang),
+                            key_title(index, self.cfg.lang),
                             self.cfg.s(10),
                             b.text()
                         );

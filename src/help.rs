@@ -19,6 +19,7 @@ pub(super) enum About {
     Length,
     CaptureKey,
     RecordKey,
+    PauseKey,
     ReplayKey,
     ClipKey,
 }
@@ -33,11 +34,11 @@ pub const TEXTS: &[[&str; 5]] = &[
         "撮影の前に数秒待ちます。\n先にメニューを開いたり、マウスを動かしたりしたいときに便利です。",
     ],
     [
-        "On: the shortcut freezes the game picture, you drag to choose the area, and the editor opens.\nOff: the whole screen is saved straight to the Captures folder, without leaving the game.",
-        "Ligado: o atalho congela a imagem do jogo, você arrasta para escolher a área e o editor abre.\nDesligado: a tela inteira vai direto para a pasta Capturas, sem tirar você do jogo.",
-        "Вкл.: сочетание замораживает кадр игры, вы выделяете область, и открывается редактор.\nВыкл.: весь экран сразу сохраняется в папку снимков, не прерывая игру.",
-        "开启：快捷键会定格游戏画面，拖动选择区域后打开编辑器。\n关闭：整个屏幕直接保存到截图文件夹，不会离开游戏。",
-        "オン：ゲーム画面を止め、ドラッグで範囲を選ぶとエディターが開きます。\nオフ：ゲームを離れずに、画面全体を撮影フォルダーへ直接保存します。",
+        "On: the screen freezes, you drag to choose the area, and the editor opens.\nOff: the whole screen goes straight to the Captures folder, without leaving the game.",
+        "Ligado: a tela congela, você arrasta para escolher a área e o editor abre.\nDesligado: a tela inteira vai direto para a pasta Capturas, sem tirar você do jogo.",
+        "Вкл.: экран замирает, вы выделяете область, и открывается редактор.\nВыкл.: весь экран сразу сохраняется в папку снимков, не прерывая игру.",
+        "开启：画面会定格，拖动选择区域后打开编辑器。\n关闭：整个屏幕直接保存到截图文件夹，不会离开游戏。",
+        "オン：画面を止め、ドラッグで範囲を選ぶとエディターが開きます。\nオフ：ゲームを離れずに、画面全体を撮影フォルダーへ直接保存します。",
     ],
     [
         "Size of the video picture.\n1080p is the most balanced choice. 2K and 4K are sharper, but take more space and more from the PC.",
@@ -117,6 +118,13 @@ pub const TEXTS: &[[&str; 5]] = &[
         "一度押すと画面の録画を開始し、もう一度押すと停止します。ゲーム中も使えます。\n動画は動画フォルダーに入ります。",
     ],
     [
+        "Holds the recording and, pressed again, goes on in the same video. What happens in between is left out.\nIt comes back within a second, and a sound tells you when.",
+        "Segura a gravação e, apertado de novo, continua no mesmo vídeo. O que acontece no meio fica de fora.\nEla volta em até um segundo, e um som avisa.",
+        "Приостанавливает запись, а повторное нажатие продолжает то же видео. Всё, что было между ними, не попадёт в запись.\nЗапись возобновляется в течение секунды, об этом сообщит звук.",
+        "暂停录制，再按一次则在同一视频中继续。中间的内容不会录入。\n录制会在一秒内恢复，并有提示音。",
+        "録画を一時停止し、もう一度押すと同じ動画で再開します。その間の内容は入りません。\n1 秒以内に再開し、音でお知らせします。",
+    ],
+    [
         "Turns the replay on or off. While it is on, the last seconds are always kept in memory, and nothing is written to the disk.\nTurn it on before you play.",
         "Liga ou desliga o replay. Ligado, ele guarda sempre os últimos segundos na memória, sem gravar nada no disco.\nLigue antes de jogar.",
         "Включает и выключает повтор. Пока он включён, последние секунды хранятся в памяти, а на диск ничего не пишется.\nВключите его перед игрой.",
@@ -137,7 +145,7 @@ impl App {
         use About::*;
         let (lang, v) = (self.cfg.lang, &self.studio);
         const ALL: [About; TEXTS.len()] = [
-            Delay, Area, Size, Fps, Rate, RateType, Format, Source, Game, Mic, Length, CaptureKey, RecordKey, ReplayKey, ClipKey,
+            Delay, Area, Size, Fps, Rate, RateType, Format, Source, Game, Mic, Length, CaptureKey, RecordKey, PauseKey, ReplayKey, ClipKey,
         ];
         let title = match ALL[i] {
             Delay => self.cfg.s(60),
@@ -153,6 +161,7 @@ impl App {
             Length => v.s(12),
             CaptureKey => self.cfg.s(1),
             RecordKey => word(11, lang),
+            PauseKey => v.s(45),
             ReplayKey => word(12, lang),
             ClipKey => word(13, lang),
         };

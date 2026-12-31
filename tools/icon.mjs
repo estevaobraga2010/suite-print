@@ -1,12 +1,15 @@
-// Gera assets/SuitePrint.ico. Uso: node tools/icon.mjs [pasta para PNGs de conferência]
+// Gera SuitePrint.ico com o S novo. Uso: node icon.mjs [pasta para PNGs de conferência]
 import { deflateSync } from "node:zlib";
 import { writeFileSync } from "node:fs";
 
-const TILE = [0, 0, 0];
-const EDGE = [0x34, 0x34, 0x3c];
-const FRAME = [255, 255, 255];
-const LENS = [0x2b, 0x65, 0xff]; // mesmo azul de ACCENT em src/ui.rs
+// Fundo em degradê, do canto claro ao escuro, e a marca em creme
+const LIGHT = [0xff, 0x7e, 0x1f];
+const DEEP = [0xec, 0x3f, 0x07];
+const MARK = [0xff, 0xf4, 0xec];
 const SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256];
+// Medidas na grade de 256. Até 24 px a marca é maior e mais grossa, para não fechar.
+const LARGE = { reach: 58, up: 26, r: 48, half: 17.5, ball: 37 };
+const SMALL = { reach: 62, up: 30, r: 48, half: 20, ball: 38 };
 
 // Distância até um retângulo arredondado centrado em (0,0).
 const box = (x, y, half, r) => {
@@ -14,19 +17,27 @@ const box = (x, y, half, r) => {
   const qy = Math.abs(y) - half + r;
   return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
 };
+const line = (x, y, ax, ay, bx, by) => {
+  const [dx, dy] = [bx - ax, by - ay];
+  const t = Math.min(1, Math.max(0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(x - ax - dx * t, y - ay - dy * t);
+};
+// O gancho de cima do S: braço, curva e ponta. O de baixo é ele mesmo girado 180°.
+const hook = (x, y, m) => {
+  const left = m === LARGE ? -70 : -76;
+  const top = m === LARGE ? -78 : -82;
+  const [cx, cy] = [left + m.r, top + m.r];
+  const arc = x < cx && y < cy ? Math.abs(Math.hypot(x - cx, y - cy) - m.r) : Infinity;
+  return Math.min(line(x, y, m.reach, top, cx, top), line(x, y, left, cy, left, -m.up), arc);
+};
 
 function color(x, y, small) {
-  const tile = box(x, y, 0.5, 0.225);
-  if (tile > 0) return null;
-  const half = 0.292;
-  const stroke = small ? 0.058 : 0.046; // metade da espessura
-  const gap = small ? 0.135 : 0.125;
-  if (Math.hypot(x, y) < (small ? 0.142 : 0.132)) return LENS;
-  const [ax, ay] = [Math.abs(x), Math.abs(y)];
-  const arm = ax > gap && ay > gap && Math.abs(box(x, y, half, 0.1)) < stroke;
-  const cap = Math.min(Math.hypot(ax - gap, ay - half), Math.hypot(ax - half, ay - gap)) < stroke;
-  if (arm || cap) return FRAME;
-  return !small && tile > -0.014 ? EDGE : TILE;
+  if (box(x, y, 0.5, 58 / 256) > 0) return null;
+  const m = small ? SMALL : LARGE;
+  const [u, v] = [x * 256, y * 256];
+  if (Math.hypot(u, v) < m.ball || Math.min(hook(u, v, m), hook(-u, -v, m)) < m.half) return MARK;
+  const t = Math.min(1, Math.max(0, ((x + 0.25) * 0.5 + y + 0.5) / 1.25));
+  return LIGHT.map((c, i) => c + (DEEP[i] - c) * t);
 }
 
 function render(n) {
@@ -39,7 +50,7 @@ function render(n) {
       for (let i = 0; i < k * k; i++) {
         const x = (px + ((i % k) + 0.5) / k) / n - 0.5;
         const y = (py + (Math.floor(i / k) + 0.5) / k) / n - 0.5;
-        const c = color(x, y, n <= 32);
+        const c = color(x, y, n <= 24);
         if (!c) continue;
         hit++;
         for (let j = 0; j < 3; j++) sum[j] += c[j];
@@ -97,7 +108,7 @@ function dib(n, rgba) {
 
 const images = SIZES.map((n) => {
   const px = render(n);
-  if (process.argv[2]) writeFileSync(`${process.argv[2]}/icon-${n}.png`, png(n, px));
+  if (process.argv[2]) writeFileSync(`${process.argv[2]}/icone-${n}.png`, png(n, px));
   return n === 256 ? png(n, px) : dib(n, px);
 });
 const head = Buffer.alloc(6 + 16 * SIZES.length);

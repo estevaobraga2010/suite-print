@@ -66,7 +66,7 @@ pub const TOUR_WORDS: &[[&str; 5]] = &[
     ["See this tutorial again", "Ver este tutorial de novo", "Открыть это руководство снова", "再次查看本教程", "このガイドをもう一度見る"],
     ["Look here!", "Olha aqui!", "Смотри!", "看这里！", "ここを見て！"],
     ["How to use the app", "Como usar o aplicativo", "Как пользоваться программой", "使用教程", "アプリの使い方"],
-    ["Open tutorial", "Abrir tutorial", "Открыть", "打开教程", "ガイドを開く"],
+    ["Open tutorial", "Abrir tutorial", "Обучение", "打开教程", "ガイドを開く"],
 ];
 pub fn tour_word(i: usize, lang: usize) -> &'static str {
     TOUR_WORDS[i][lang]
@@ -198,7 +198,7 @@ impl Ui {
         let (x, y) = ((w - CARD.0) / 2, (h - CARD.1) / 2);
         let all = self.r(x, y, CARD.0, CARD.1);
         let under = if v < 1. { grab(self.dc, all) } else { None };
-        self.glass_at(all, PANEL_RADIUS, Glass::Sheet, 1.);
+        self.glass_at(all, PLATE_RADIUS, Glass::Sheet, 1.);
 
         // Everything over the buttons turns like a page.
         let body = self.r(x + PAD, y + PAD, ART.0, CARD.1 - PAD * 2 - 58);
@@ -245,7 +245,7 @@ impl Ui {
             self.blob((at, mid - 4. * k, w, 8. * k), 4. * k, ink);
             at += w + 8. * k;
         }
-        self.raise(DIALOG, all, under, self.u(PANEL_RADIUS - 1), (0.5, 0.5), v);
+        self.raise(DIALOG, all, under, self.u(PLATE_RADIUS - 1), (0.5, 0.5), v);
     }
     /// Picture, title, text and shortcuts of a page.
     unsafe fn tour_page(&mut self, t: &Tour, a: &App, x: i32, y: i32) {
@@ -275,7 +275,7 @@ impl Ui {
             }
             if let Some(art) = grab(self.dc, r) {
                 let still = Pose { scale: 1., origin: (0., 0.), shift: (0., 0.), alpha: 1. };
-                compose(self.dc, r, &art, &glass, still, self.u(ROW_RADIUS));
+                compose(self.dc, r, &art, &glass, still, self.u(RADIUS));
             }
         }
         let at = y + ART.1 + 16;
@@ -300,7 +300,7 @@ impl Ui {
             for key in keys.split(" + ") {
                 let w = (self.width(key, SMALL, false) + 16).max(30);
                 let cap = self.r(left, at + 102, w, 28);
-                self.panel(cap, KEY_RADIUS, 0x08080a);
+                self.panel(cap, KEY_RADIUS, WELL);
                 // Amber, as everywhere, when another program has the shortcut.
                 label(self.dc, cap, key, self.u(SMALL), false, if live { FG } else { WARN }, true);
                 left += w + 5;
@@ -334,7 +334,7 @@ impl Ui {
         let size = format!("{} × {}", (sw as f32 * real) as i32, (sh as f32 * real) as i32);
         let tag = R(s.0, s.1 - self.u(42), self.u(self.width(&size, SMALL, true) + 22), self.u(28));
         self.panel(tag, KEY_RADIUS, ACCENT);
-        label(self.dc, tag, &size, self.u(SMALL), true, FG, true);
+        label(self.dc, tag, &size, self.u(SMALL), true, INK, true);
         self.pointer((s.0 + sw) as f32, (s.1 + sh) as f32);
     }
     /// A rectangle, an arrow and a note appear one after the other.
@@ -372,7 +372,7 @@ impl Ui {
         RestoreDC(self.dc, saved);
         // The tools, at the foot.
         let bar = R(r.0 + (r.2 - self.u(276)) / 2, r.1 + r.3 - self.u(58), self.u(276), self.u(46));
-        self.glass_at(bar, ROW_RADIUS, Glass::Sheet, 1.);
+        self.glass_at(bar, RADIUS, Glass::Sheet, 1.);
         self.tools_strip(bar);
     }
     /// Red corners close in on the screen and the button of the app lights up.
@@ -385,9 +385,9 @@ impl Ui {
         let name = v.s(1);
         let w = self.width(name, 17, true) + 160;
         let tile = R(r.0 + (r.2 - self.u(w)) / 2, r.1 + r.3 - self.u(92), self.u(w), self.u(60));
-        self.glass_at(tile, ROW_RADIUS, Glass::Sheet, 1.);
+        self.glass_at(tile, RADIUS, Glass::Sheet, 1.);
         let lit = part(t, 0.35, 0.8);
-        self.glass_at(tile, ROW_RADIUS, Glass::Fill(REC_INK), lit);
+        self.glass_at(tile, RADIUS, Glass::Fill(REC_FILL), lit);
         let ink = mix(0xffff_ffff, 0xff00_0000 | INK, lit) & 0xff_ffff;
         let icon = R(tile.0 + self.u(14), tile.1, self.u(28), tile.3);
         self.icon_at(icon, Icon::Stop, 26., 0xff00_0000 | ink, 0.);
@@ -398,7 +398,7 @@ impl Ui {
     }
     /// Frames of a video; the latest ones are framed in amber.
     unsafe fn art_replay(&mut self, r: R, light: &Surface, t: f32, v: &Studio) {
-        fill(self.dc, r, 0x08080a);
+        fill(self.dc, r, WELL);
         let (fw, fh, gap) = (self.u(148), self.u(112), self.u(8));
         let left = r.0 + (r.2 - fw * 4 - gap * 3) / 2;
         let top = r.1 + self.u(106);
@@ -418,7 +418,7 @@ impl Ui {
         let name = word(23, v.lang).replace("{}", &v.cfg.seconds.to_string());
         let w = self.width(&name, 17, true) + 62;
         let tag = R(from + (fw * 3 + gap * 2 - self.u(w)) / 2, r.1 + self.u(38), self.u(w), self.u(40));
-        self.glass_at(tag, ROW_RADIUS, Glass::Fill(WARN), 1.);
+        self.glass_at(tag, RADIUS, Glass::Fill(CLIP_FILL), 1.);
         self.icon_at(R(tag.0 + self.u(14), tag.1, self.u(22), tag.3), Icon::Clip, 22., 0xff00_0000 | INK, 0.);
         let words = R(tag.0 + self.u(46), tag.1, tag.2 - self.u(46), tag.3);
         label(self.dc, words, &name, self.u(17), true, INK, false);
@@ -428,7 +428,7 @@ impl Ui {
         light.draw(self.dc, r);
         let bar = self.u(44);
         let top = r.1 + r.3 - bar;
-        fill(self.dc, R(r.0, top, r.2, bar), 0x101014);
+        fill(self.dc, R(r.0, top, r.2, bar), 0x1a0906);
         let right = r.0 + r.2;
         label(self.dc, R(right - self.u(78), top, self.u(66), bar), "20:45", self.u(BODY), false, FG, true);
         let icon = R(right - self.u(122), top + self.u(6), self.u(32), self.u(32));

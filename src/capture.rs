@@ -1,15 +1,15 @@
 use super::*;
 use std::ffi::c_void;
 use windows_sys::core::GUID;
-type Ptr = *mut c_void;
+pub type Ptr = *mut c_void;
 
 type FactoryFn = unsafe extern "system" fn(*const GUID, *mut Ptr) -> i32;
-type DeviceFn =
+pub type DeviceFn =
     unsafe extern "system" fn(Ptr, u32, Ptr, u32, Ptr, u32, u32, *mut Ptr, Ptr, *mut Ptr) -> i32;
 // Resolve the two entry points only for fullscreen captures.
-struct Library(HMODULE);
+pub struct Library(pub HMODULE);
 impl Library {
-    unsafe fn load(name: &str) -> Option<Self> {
+    pub unsafe fn load(name: &str) -> Option<Self> {
         let h = LoadLibraryExW(
             wide(name).as_ptr(),
             null_mut(),
@@ -28,7 +28,7 @@ impl Drop for Library {
 // Each COM reference is owned exactly once. The vtable indices below follow
 // the Windows SDK interfaces (including IUnknown and inherited methods).
 #[derive(Default)]
-struct Com(Ptr);
+pub struct Com(pub Ptr);
 macro_rules! call {
  ($obj:expr,$slot:expr,($($t:ty),*)->$r:ty $(,$v:expr)*) => {{
  let obj=$obj.0;
@@ -37,6 +37,7 @@ macro_rules! call {
  f(obj,$($v),*)
  }}
 }
+pub(crate) use call;
 impl Drop for Com {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -66,24 +67,24 @@ struct Output {
     monitor: HMONITOR,
 }
 #[repr(C)]
-struct Texture {
-    width: u32,
-    height: u32,
-    mips: u32,
-    array: u32,
-    format: u32,
-    samples: u32,
-    quality: u32,
-    usage: u32,
-    bind: u32,
-    cpu: u32,
-    misc: u32,
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub mips: u32,
+    pub array: u32,
+    pub format: u32,
+    pub samples: u32,
+    pub quality: u32,
+    pub usage: u32,
+    pub bind: u32,
+    pub cpu: u32,
+    pub misc: u32,
 }
 #[repr(C)]
-struct Map {
-    ptr: Ptr,
-    pitch: u32,
-    depth: u32,
+pub struct Map {
+    pub ptr: Ptr,
+    pub pitch: u32,
+    pub depth: u32,
 }
 
 unsafe fn frame(device: &Com, ctx: &Com, res: &Com, rotation: i32) -> Option<Surface> {

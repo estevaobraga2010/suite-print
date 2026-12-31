@@ -270,11 +270,11 @@ pub const WORDS: &[[&str; 5]] = &[
         "黒い画面です。ボーダーレスモードをお試しください。",
     ],
     [
-        "Select an area inside games",
-        "Selecionar área dentro do jogo",
-        "Выбирать область в игре",
-        "在游戏中选择区域",
-        "ゲーム内で範囲を選択",
+        "Select an area",
+        "Selecionar área",
+        "Выбирать область",
+        "选择区域",
+        "範囲を選択",
     ],
 ];
 pub const EXTRA: &[[&str; 5]] = &[

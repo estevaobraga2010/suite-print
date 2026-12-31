@@ -9,6 +9,8 @@ pub enum Cue {
     RecOn,
     /// The same two notes falling: it has ended.
     RecOff,
+    /// The first of them, alone: on hold.
+    Pause,
     ReplayOn,
     ReplayOff,
     /// Three light notes: the clip is in the folder.
@@ -16,7 +18,7 @@ pub enum Cue {
     /// Low and dull: it did not work.
     Fail,
 }
-const ALL: [Cue; 6] = [Cue::RecOn, Cue::RecOff, Cue::ReplayOn, Cue::ReplayOff, Cue::Clip, Cue::Fail];
+const ALL: [Cue; 7] = [Cue::RecOn, Cue::RecOff, Cue::Pause, Cue::ReplayOn, Cue::ReplayOff, Cue::Clip, Cue::Fail];
 const RATE: usize = 48000;
 /// Loudest point of every sound, out of 1: heard over a game, never a scare.
 const PEAK: f64 = 0.16;
@@ -33,6 +35,7 @@ impl Cue {
         match self {
             Cue::RecOn => &[(0., E5, 14.), (0.1, B5, 9.)],
             Cue::RecOff => &[(0., B5, 14.), (0.1, E5, 9.)],
+            Cue::Pause => &[(0., E5, 11.)],
             Cue::ReplayOn => &[(0., A4, 16.), (0.09, E5, 11.)],
             Cue::ReplayOff => &[(0., E5, 16.), (0.09, A4, 11.)],
             Cue::Clip => &[(0., B5, 18.), (0.07, E6, 16.), (0.14, G6, 9.)],

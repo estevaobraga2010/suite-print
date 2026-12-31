@@ -35,12 +35,12 @@ class InstallerTest
                 Verify(failed && Hash(app)==before && File.ReadAllText(language)=="pt-BR","rollback on locked file");
             }
             Setup.Install(dir,false);
-            Verify(Hash(app)==Hash("Suite Print.exe")&&FileVersionInfo.GetVersionInfo(app).FileMajorPart==2,"upgrade from v1 to Rust");
+            Verify(Hash(app)==Hash("Suite Print.exe")&&FileVersionInfo.GetVersionInfo(app).FileMajorPart==3,"upgrade from v1 to Rust");
             Verify(File.ReadAllText(capture)=="preserve"&&File.ReadAllText(language)=="en","keeps captures and updates language");
             Verify(Hash(Path.Combine(dir,@"Media\ffmpeg.exe"))==Hash(@"Media\ffmpeg.exe"),"upgrade installs NVENC backend");
             Setup.Install(dir,false);
             Verify(Hash(Path.Combine(dir,@"Media\ffmpeg.exe"))==Hash(@"Media\ffmpeg.exe"),"repeat update");
-            using(var reg=Registry.CurrentUser.OpenSubKey(key)) Verify((string)reg.GetValue("DisplayVersion")=="2.5.0","version in test registry");
+            using(var reg=Registry.CurrentUser.OpenSubKey(key)) Verify((string)reg.GetValue("DisplayVersion")=="3.0.0","version in test registry");
             Setup.Clean();
             Verify(!File.Exists(app)&&!File.Exists(un)&&!Directory.Exists(Path.Combine(dir,"Media"))&&File.Exists(capture)&&Registry.CurrentUser.OpenSubKey(key)==null,"removal keeps captures");
         } finally {

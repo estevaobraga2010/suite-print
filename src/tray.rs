@@ -7,7 +7,7 @@ use super::*;
 pub const PICK: u32 = WM_APP + 5;
 /// Room around the card for its shadow, and the radius of its corners.
 const ROOM: i32 = 18;
-const ROUND: i32 = 10;
+const ROUND: i32 = 14;
 /// Only a little larger than the menus of Windows, as the user asked.
 const LINE_H: i32 = 28;
 const GAP_H: i32 = 7;
@@ -61,7 +61,7 @@ impl Tray {
         let free = !v.stopping;
         let rec = if v.rec { Icon::Stop } else { Icon::Record };
         let (mic, mic_ink) = if v.mic.on { (Icon::Mic, LIVE_INK) } else { (Icon::Muted, SOFT) };
-        let rows = vec![
+        let mut rows = vec![
             row(4, Icon::Capture, ACCENT_HOVER),
             Row { on: v.rec, live: free, gap: true, ..row(REC, rec, REC_INK) },
             Row { on: v.replay, live: free, ..row(REPLAY, Icon::Replay, LIVE_INK) },
@@ -72,6 +72,10 @@ impl Tray {
             Row { gap: true, ..row(6, Icon::Window, SOFT) },
             row(7, Icon::Exit, SOFT),
         ];
+        if v.rec && v.ready {
+            let icon = if v.paused.is_some() { Icon::Play } else { Icon::Pause };
+            rows.insert(2, Row { live: free, ..row(PAUSE, icon, REC_INK) });
+        }
         let mut t = Self {
             hwnd: null_mut(),
             owner: a.hwnd,
@@ -128,7 +132,6 @@ impl Tray {
             menu: 0,
             hwnd: null_mut(),
             face: 0,
-            vidro: false,
             ctl: CTL,
         })
         .map(|mut ui| {
@@ -303,11 +306,15 @@ pub(super) unsafe fn show(hwnd: HWND, at: P, scale: f64, s: &Surface) {
     GdiFlush();
     UpdateLayeredWindow(hwnd, null_mut(), &at, &size, s.dc, &zero, 0, &mix, ULW_ALPHA);
 }
+/// The colour a function fills with while it runs.
+fn full(ink: u32) -> u32 {
+    if ink == REC_INK { REC_FILL } else { LIVE_FILL }
+}
 impl Ui {
     unsafe fn tray(&mut self, rows: &[Row]) {
         let dc = self.dc;
         let all = R(0, 0, self.w, self.h);
-        fill(dc, all, BG);
+        fill(dc, all, PANEL);
         let w = (self.w as f64 / self.scale).round() as i32;
         let mut y = PAD;
         for row in rows {
@@ -323,13 +330,13 @@ impl Ui {
             }
             self.lift(row.id, r);
             let face = match (row.on, hover) {
-                (true, false) => 0xff00_0000 | row.ink,
-                (true, true) => mix(0xff00_0000 | row.ink, 0xffff_ffff, 0.18),
+                (true, false) => 0xff00_0000 | full(row.ink),
+                (true, true) => mix(0xff00_0000 | full(row.ink), 0xffff_ffff, 0.18),
                 (_, true) => 0xff00_0000 | CONTROL,
                 _ => CONTROL,
             };
             let face = self.stage.motion.color((Part::Fill, row.id), face, 90.);
-            self.pane(r, 6, face);
+            self.pane(r, KEY_RADIUS - 1, face);
             let (ink, text) = match (row.on, row.live) {
                 (_, false) => (FAINT, FAINT),
                 (true, _) => (INK, INK),

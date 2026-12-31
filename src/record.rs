@@ -38,7 +38,9 @@ impl Epoch {
 }
 pub const RESOLUTIONS: [u32; 4] = [720, 1080, 1440, 2160];
 pub const BITRATES: [u32; 5] = [6, 12, 18, 24, 40];
-const MAX_RING_BYTES: usize = 512 * 1024 * 1024;
+/// Holds the longest replay at the highest rate, with room for its peaks. Only
+/// what the chosen length needs is ever used.
+const MAX_RING_BYTES: usize = 768 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Config {
     pub ff: PathBuf,
@@ -321,15 +323,21 @@ fn command(ff: &Path) -> Command {
 }
 pub enum Action {
     Set(bool, bool),
+    /// Holds the recording, or lets it go on. The replay does not stop.
+    Pause(bool),
     Clip,
     Exit,
 }
 pub enum Event {
     Ready,
+    /// The recording goes on after a pause, since this instant.
+    Resumed(Instant),
     Buffer(u32, u32),
     Saved(PathBuf),
     Info(String),
     Fail(String),
+    /// The recording could not go on; the replay does.
+    Lost(String),
     Stopped,
 }
 pub struct Job {
@@ -541,27 +549,56 @@ struct Ring {
     frames: u32,
     bytes: usize,
     partial: Vec<u8>,
+    /// Why the recording that was being written had to end.
+    lost: Option<(io::Error, PathBuf)>,
 }
 const HZ: u64 = 90000;
 // MPEG-TS presentation timestamps wrap after 2^33 ticks.
+const WRAP: u64 = (1 << 33) - 1;
+/// Where the payload of a packet begins.
+fn payload(packet: &[u8]) -> usize {
+    4 + if packet[3] & 32 != 0 { packet[4] as usize + 1 } else { 0 }
+}
+/// Whether `a` comes before `b`, on a clock that starts over.
+fn before(a: u64, b: u64) -> bool {
+    a.wrapping_sub(b) & WRAP > WRAP / 2
+}
+/// Moves every time in a packet back by `shift`.
+fn retime(p: &mut [u8], shift: u64) {
+    // The clock of the stream: 33 bits, apart from the times of the pictures.
+    if p[3] & 32 != 0 && p[4] >= 7 && p[5] & 16 != 0 {
+        let c = &mut p[6..11];
+        let t = (c[0] as u64) << 25 | (c[1] as u64) << 17 | (c[2] as u64) << 9 | (c[3] as u64) << 1 | (c[4] >> 7) as u64;
+        let t = t.wrapping_sub(shift) & WRAP;
+        (c[0], c[1], c[2], c[3]) = ((t >> 25) as u8, (t >> 17) as u8, (t >> 9) as u8, (t >> 1) as u8);
+        c[4] = c[4] & 0x7f | (t as u8 & 1) << 7;
+    }
+    if p[1] & 64 == 0 || pts(p).is_none() {
+        return;
+    }
+    let from = payload(p);
+    // The time to show, and the time to decode when it is another.
+    let both = p[from + 7] & 64 != 0 && p[from + 8] >= 10;
+    for at in [Some(from + 9), both.then_some(from + 14)].into_iter().flatten() {
+        let Some(b) = p.get_mut(at..at + 5) else { return };
+        let t = time(b).wrapping_sub(shift) & WRAP;
+        b[0] = b[0] & 0xf1 | (t >> 29) as u8 & 14;
+        b[1] = (t >> 22) as u8;
+        b[2] = (t >> 14) as u8 & 0xfe | 1;
+        b[3] = (t >> 7) as u8;
+        b[4] = (t << 1) as u8 | 1;
+    }
+}
+fn time(p: &[u8]) -> u64 {
+    ((p[0] as u64 & 14) << 29) | ((p[1] as u64) << 22) | ((p[2] as u64 & 254) << 14) | ((p[3] as u64) << 7) | (p[4] as u64 >> 1)
+}
 fn pts(packet: &[u8]) -> Option<u64> {
-    let offset = 4 + if packet[3] & 32 != 0 {
-        packet[4] as usize + 1
-    } else {
-        0
-    };
+    let offset = payload(packet);
     let pes = packet.get(offset..offset + 14)?;
     if !pes.starts_with(&[0, 0, 1]) || pes[7] & 128 == 0 || pes[8] < 5 {
         return None;
     }
-    let p = &pes[9..];
-    Some(
-        ((p[0] as u64 & 14) << 29)
-            | ((p[1] as u64) << 22)
-            | ((p[2] as u64 & 254) << 14)
-            | ((p[3] as u64) << 7)
-            | (p[4] as u64 >> 1),
-    )
+    Some(time(&pes[9..]))
 }
 struct Snapshot {
     blocks: Vec<Arc<Vec<u8>>>,
@@ -596,22 +633,20 @@ impl Ring {
             if pid == 4096 {
                 self.pmt = p.to_vec();
             }
-            if let Some(f) = out.as_mut() {
-                if f.started {
-                    f.writer.write_all(p)?;
+            let first = pid == 256 && p[1] & 64 != 0;
+            let key = first && p[3] & 32 != 0 && p[4] > 0 && p[5] & 64 != 0;
+            let opens = key && !self.pat.is_empty() && !self.pmt.is_empty();
+            match out.as_mut().map_or(Take::Nothing, |f| f.admit(p, pid, opens, HZ / fps as u64)) {
+                Take::Nothing => {}
+                Take::Packet(p) => self.save(out, &[&p]),
+                Take::Opening(p) => {
+                    let head = [self.pat.as_slice(), self.pmt.as_slice()].concat();
+                    self.save(out, &[&head, &p]);
                 }
             }
-            if pid == 256 && p[1] & 64 != 0 {
-                let key = p[3] & 32 != 0 && p[4] > 0 && p[5] & 64 != 0;
-                if key && !self.pat.is_empty() && !self.pmt.is_empty() {
+            if first {
+                if opens {
                     let head = [self.pat.as_slice(), self.pmt.as_slice()].concat();
-                    if let Some(f) = out.as_mut() {
-                        if !f.started {
-                            f.writer.write_all(&head)?;
-                            f.writer.write_all(p)?;
-                            f.started = true;
-                        }
-                    }
                     if max > 0 {
                         self.frames = 0;
                         self.bytes += head.len();
@@ -655,6 +690,14 @@ impl Ring {
         self.partial = packets.remainder().to_vec();
         Ok(())
     }
+    /// Writes to the recording. A full disk ends only the recording: what is in
+    /// memory, and the part already on disk, are still worth keeping.
+    fn save(&mut self, out: &mut Option<Recording>, parts: &[&[u8]]) {
+        let Some(f) = out.as_mut() else { return };
+        if let Err(e) = parts.iter().try_for_each(|p| f.writer.write_all(p)) {
+            self.lost = out.take().map(|f| (e, f.path));
+        }
+    }
     fn snapshot(&self, seconds: u32) -> Snapshot {
         let from = self.end.saturating_sub(seconds as u64 * HZ);
         let first = self.chunks.front().map_or(from, |b| b.0);
@@ -680,24 +723,125 @@ fn filename(cfg: &Config, clip: bool) -> PathBuf {
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
     ))
 }
+/// What a recording takes of the stream now.
+#[derive(Clone, Copy, PartialEq)]
+enum Flow {
+    /// Nothing until the next whole picture.
+    Wait,
+    Run,
+    Paused,
+}
+/// What to write of a packet.
+enum Take {
+    Nothing,
+    Packet([u8; PACKET]),
+    /// It starts a stretch of the file, so the tables go before it.
+    Opening([u8; PACKET]),
+}
 struct Recording {
     path: PathBuf,
-    writer: BufWriter<fs::File>,
+    writer: Box<dyn Write>,
     started: bool,
+    flow: Flow,
+    /// Taken from every time, so that a pause leaves no hole in the file.
+    shift: u64,
+    /// Where the picture and the sound already written end, in the file.
+    end: [u64; 2],
+    /// Where the picture ended in the stream: the sound goes up to here.
+    until: Option<u64>,
+    /// Where it went on after a pause: the sound starts here.
+    from: Option<u64>,
+    /// Whether the rest of the current piece of picture and sound is wanted.
+    keep: [bool; 2],
+    /// Asked to go on, and it did: to be told once.
+    asked: bool,
+    resumed: bool,
 }
 impl Recording {
+    fn pause(&mut self, on: bool) {
+        if on {
+            self.flow = Flow::Paused;
+        } else if self.flow == Flow::Paused {
+            (self.flow, self.asked) = (Flow::Wait, true);
+        }
+    }
+    /// Decides what to do with a packet; `key` is one a stretch can start at. The
+    /// stream comes in order of time, so cutting it here cuts picture and sound at
+    /// the same moment, and the next stretch is moved back to where this one ended.
+    fn admit(&mut self, p: &[u8], pid: u16, key: bool, tick: u64) -> Take {
+        let now = if p[1] & 64 != 0 { Some(pts(p)) } else { None };
+        let mut opening = false;
+        let keep = match (pid, now) {
+            (256, Some(now)) => {
+                if self.flow == Flow::Wait && key {
+                    if let (true, Some(now)) = (self.started, now) {
+                        let [picture, sound] = self.end;
+                        let next = if before(picture, sound) { sound } else { picture };
+                        self.shift = now.wrapping_sub(next) & WRAP;
+                        self.from = Some(now);
+                    }
+                    self.resumed |= std::mem::take(&mut self.asked);
+                    (self.started, self.flow, opening) = (true, Flow::Run, true);
+                }
+                self.keep[0] = self.flow == Flow::Run;
+                if let (true, Some(now)) = (self.keep[0], now) {
+                    self.until = Some(now + tick & WRAP);
+                    self.end[0] = (now + tick).wrapping_sub(self.shift) & WRAP;
+                }
+                self.keep[0]
+            }
+            (257, Some(now)) => {
+                let now = now.unwrap_or(0);
+                self.keep[1] = self.started
+                    && match self.flow {
+                        Flow::Run => self.from.is_none_or(|from| !before(now, from)),
+                        _ => self.until.is_some_and(|until| before(now, until)),
+                    };
+                if self.keep[1] {
+                    if self.flow == Flow::Run {
+                        // Told apart once; hours later the clock wraps around.
+                        self.from = None;
+                    }
+                    // 1024 samples of sound at a time.
+                    self.end[1] = (now + 1920).wrapping_sub(self.shift) & WRAP;
+                }
+                self.keep[1]
+            }
+            (256 | 257, None) => self.keep[pid as usize - 256],
+            _ => self.started && self.flow == Flow::Run,
+        };
+        if !keep {
+            return Take::Nothing;
+        }
+        let mut out = [0; PACKET];
+        out.copy_from_slice(p);
+        if self.shift != 0 {
+            retime(&mut out, self.shift);
+        }
+        if opening { Take::Opening(out) } else { Take::Packet(out) }
+    }
     fn new(cfg: &Config) -> Res<Self> {
         let path = filename(cfg, false).with_extension("ts");
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(err)?;
         }
-        let writer =
-            BufWriter::with_capacity(256 * 1024, fs::File::create_new(&path).map_err(err)?);
-        Ok(Self {
+        let file = fs::File::create_new(&path).map_err(trouble)?;
+        Ok(Self::to(path, Box::new(BufWriter::with_capacity(256 * 1024, file))))
+    }
+    fn to(path: PathBuf, writer: Box<dyn Write>) -> Self {
+        Self {
             path,
             writer,
             started: false,
-        })
+            flow: Flow::Wait,
+            shift: 0,
+            end: [0; 2],
+            until: None,
+            from: None,
+            keep: [false; 2],
+            asked: false,
+            resumed: false,
+        }
     }
 }
 fn export(ff: &Path, path: PathBuf, stream: Option<Snapshot>) -> Res<PathBuf> {
@@ -835,6 +979,14 @@ fn finish(
     }));
     Ok(())
 }
+/// What to tell when a file cannot be written.
+fn trouble(e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::StorageFull {
+        "Disco cheio. A gravação parou.".into()
+    } else {
+        e.to_string()
+    }
+}
 fn screen() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
@@ -851,11 +1003,16 @@ fn run(
     fs::create_dir_all(&cfg.folder).map_err(err)?;
     let mut workers: Vec<JoinHandle<()>> = vec![];
     let mut ring = Ring::default();
-    let mut out = if manual {
-        Some(Recording::new(&cfg)?)
-    } else {
-        None
-    };
+    let mut out = None;
+    if manual {
+        match Recording::new(&cfg) {
+            Ok(f) => out = Some(f),
+            Err(e) if replay => {
+                let _ = notify.send(Event::Lost(e));
+            }
+            Err(e) => return Err(e),
+        }
+    }
     let mut size = screen();
     let clock = Instant::now();
     let mut ready = false;
@@ -916,8 +1073,11 @@ fn run(
                                 match Recording::new(&cfg) {
                                     Ok(f) => out = Some(f),
                                     Err(e) => {
-                                        failure = Some(e);
-                                        break;
+                                        let _ = notify.send(Event::Lost(e));
+                                        if !replay {
+                                            stopping = Some(Instant::now());
+                                            break;
+                                        }
                                     }
                                 }
                             } else if !rec {
@@ -926,6 +1086,11 @@ fn run(
                                         let _ = notify.send(Event::Fail(e));
                                     }
                                 }
+                            }
+                        }
+                        Action::Pause(on) => {
+                            if let Some(f) = &mut out {
+                                f.pause(on);
                             }
                         }
                         Action::Clip => {
@@ -952,9 +1117,6 @@ fn run(
                         }
                     }
                 }
-                if failure.is_some() {
-                    break;
-                }
                 if probe && screen() != size {
                     changed = true;
                     break;
@@ -977,6 +1139,16 @@ fn run(
                     ) {
                         failure = Some(err(e));
                         break;
+                    }
+                    if out.as_mut().is_some_and(|f| std::mem::take(&mut f.resumed)) {
+                        let _ = notify.send(Event::Resumed(Instant::now()));
+                    }
+                    if let Some(e) = ring.lost.take() {
+                        // The part on disk becomes a video when the app opens again.
+                        let _ = notify.send(Event::Lost(format!("{} • original: {}", trouble(e.0), e.1.display())));
+                        if !replay {
+                            stopping.get_or_insert(Instant::now());
+                        }
                     }
                     if !ready
                         && (out.as_ref().is_some_and(|r| r.started) || !ring.chunks.is_empty())
@@ -1157,6 +1329,43 @@ mod tests {
         assert_eq!(r.snapshot(30).blocks.last().unwrap()[386], 149);
         assert!(r.bytes < 188 * 6 * 31);
     }
+    /// The disk fills up halfway: the recording ends, the replay goes on.
+    #[test]
+    fn full_disk_keeps_the_replay() {
+        struct Disk(usize);
+        impl Write for Disk {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0 = self.0.checked_sub(data.len()).ok_or(io::ErrorKind::StorageFull)?;
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut r = Ring::default();
+        let mut out = Some(Recording::to(PathBuf::new(), Box::new(Disk(20 * PACKET))));
+        for i in 0..60 {
+            for pid in [0u16, 4096, 256] {
+                let mut p = [0; PACKET];
+                (p[0], p[1], p[2], p[3]) = (0x47, 64 | (pid >> 8) as u8, pid as u8, 48);
+                (p[4], p[5], p[10]) = (1, 64, i);
+                r.push(&p, 30, 1, &mut out).unwrap();
+            }
+            assert_eq!(out.is_some(), r.lost.is_none());
+        }
+        assert!(out.is_none());
+        assert_eq!(trouble(r.lost.take().unwrap().0), "Disco cheio. A gravação parou.");
+        assert_eq!((r.duration(1), r.snapshot(30).blocks.last().unwrap()[386]), (30, 59));
+    }
+    /// Every length offered fits in memory at every quality offered.
+    #[test]
+    fn longest_replay_fits() {
+        for rate in BITRATES {
+            // Each second of data, packed as MPEG-TS, and one more group of frames.
+            let bytes = (rate as f64 + 0.16) * 1e6 / 8. * 188. / 184. * 122. * 1.1;
+            assert!(bytes < MAX_RING_BYTES as f64, "{rate} Mb/s");
+        }
+    }
     #[test]
     #[ignore = "requires audio device and NVENC"]
     fn nvenc_pipeline() {
@@ -1212,7 +1421,7 @@ mod tests {
                     job.tx.send(Action::Exit).unwrap();
                 }
                 Event::Saved(p) => saved = Some(p),
-                Event::Fail(e) => panic!("{e}"),
+                Event::Fail(e) | Event::Lost(e) => panic!("{e}"),
                 Event::Stopped => break,
                 _ => {}
             }
@@ -1246,6 +1455,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(14))
                 .expect("timeout")
             {
+                Event::Resumed(_) => {}
                 Event::Ready => println!("{only:?} ready"),
                 Event::Buffer(n, _) => {
                     println!("buffer {n}");
@@ -1265,7 +1475,7 @@ mod tests {
                     }
                 }
                 Event::Info(s) => println!("{s}"),
-                Event::Fail(e) => panic!("{e}"),
+                Event::Fail(e) | Event::Lost(e) => panic!("{e}"),
                 Event::Stopped => break,
             }
         }
@@ -1479,7 +1689,7 @@ mod rolling_tests {
                         job.tx.send(Action::Exit).unwrap();
                     }
                 }
-                Event::Fail(e) => panic!("{e}"),
+                Event::Fail(e) | Event::Lost(e) => panic!("{e}"),
                 Event::Buffer(_, n) if n > 60 => panic!("timeout"),
                 Event::Stopped => break,
                 _ => {}
@@ -1550,6 +1760,11 @@ mod sync_tests {
             let on = lit(zero.elapsed().as_secs_f64());
             fill(dc, R(0, 0, 64, 64), if on { 0xffffff } else { 0 });
             GdiFlush();
+            // Windows covers a window that answers nothing for five seconds.
+            let mut msg = zeroed();
+            while PeekMessageW(&mut msg, h, 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&msg);
+            }
             thread::sleep(Duration::from_millis(3));
         }
         ReleaseDC(h, dc);
@@ -1595,10 +1810,16 @@ mod sync_tests {
     fn sound_matches_picture() {
         // The two paths of a picture: straight to the encoder, and resized.
         for res in [1080, 720] {
-            measure(res);
+            measure(res, false);
         }
     }
-    fn measure(res: u32) {
+    /// The pause leaves the file as if it had never happened.
+    #[test]
+    #[ignore = "small flashing square on screen 1, very quiet tone and NVENC"]
+    fn pause_leaves_no_hole() {
+        measure(1080, true);
+    }
+    fn measure(res: u32, pause: bool) {
         let mut c = Config::load(&Prefs::load());
         c.ff = std::env::current_dir().unwrap().join("Media/ffmpeg.exe");
         c.folder = std::env::current_dir().unwrap().join("target/qa/sync");
@@ -1608,6 +1829,7 @@ mod sync_tests {
         let ff = c.ff.clone();
         let stop = AtomicBool::new(false);
         let zero = Instant::now();
+        let mut kept = 0.;
         let files = thread::scope(|s| {
             s.spawn(|| beeps(zero, &stop).unwrap());
             s.spawn(|| unsafe { flashes(zero, &stop) });
@@ -1616,10 +1838,24 @@ mod sync_tests {
             let mut files = vec![];
             let mut asked = false;
             let mut fault = None;
+            let mut began = Instant::now();
+            let mut held = None;
             while let Ok(e) = job.rx.recv_timeout(Duration::from_secs(12)) {
                 match e {
-                    Event::Buffer(_, 8) if !asked => {
+                    Event::Ready => began = Instant::now(),
+                    Event::Buffer(_, 4) if pause && held.is_none() => {
+                        held = Some(Instant::now());
+                        job.tx.send(Action::Pause(true)).unwrap();
+                    }
+                    Event::Buffer(_, 7) if pause => job.tx.send(Action::Pause(false)).unwrap(),
+                    Event::Resumed(at) => {
+                        let away = at - held.unwrap();
+                        assert!(away > Duration::from_secs(2));
+                        began += away;
+                    }
+                    Event::Buffer(_, n) if !asked && n == if pause { 12 } else { 8 } => {
                         asked = true;
+                        kept = began.elapsed().as_secs_f64();
                         job.tx.send(Action::Clip).unwrap();
                         job.tx.send(Action::Set(false, true)).unwrap();
                     }
@@ -1629,7 +1865,7 @@ mod sync_tests {
                             job.tx.send(Action::Exit).unwrap();
                         }
                     }
-                    Event::Fail(e) => fault = Some(e),
+                    Event::Fail(e) | Event::Lost(e) => fault = Some(e),
                     Event::Stopped => break,
                     _ => {}
                 }
@@ -1639,6 +1875,23 @@ mod sync_tests {
             files
         });
         assert_eq!(files.len(), 2);
+        if pause {
+            // Every picture and every sound in its place, and only what was wanted.
+            let name = |p: &&PathBuf| p.file_name().unwrap().to_string_lossy().starts_with("Video");
+            let video = files.iter().find(name).unwrap();
+            for (stream, step) in [("0:v:0", 1. / 60.), ("0:a:0", 1024. / 48000.)] {
+                let list = decode(&ff, video, &["-map", stream, "-c", "copy", "-f", "framecrc"]);
+                let list = String::from_utf8(list).unwrap();
+                let base = list.lines().find_map(|l| l.strip_prefix("#tb 0: 1/")).unwrap().parse::<f64>().unwrap();
+                let at: Vec<f64> = list.lines().filter(|l| !l.starts_with('#')).map(|l| l.split(',').nth(1).unwrap().trim().parse::<f64>().unwrap() / base).collect();
+                let worst = at.windows(2).map(|w| w[1] - w[0]).fold(0., f64::max);
+                let least = at.windows(2).map(|w| w[1] - w[0]).fold(1., f64::min);
+                let long = at.last().unwrap() - at[0];
+                println!("{stream}: {long:.2} s for {kept:.2} s recorded, steps from {least:.4} to {worst:.4} s");
+                assert!(least > 0. && worst < step * 3.5, "a hole of {worst} s in {stream}");
+                assert!((long - kept).abs() < 0.8);
+            }
+        }
         let late: Vec<Vec<f64>> = files.iter().map(|f| lag(&ff, f)).collect();
         for (f, l) in files.iter().zip(&late) {
             let shown: Vec<i32> = l.iter().map(|v| *v as i32).collect();

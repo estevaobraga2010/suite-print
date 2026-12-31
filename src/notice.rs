@@ -4,7 +4,7 @@ use super::*;
 use super::tray::{lay, room, show};
 
 const CARD: P = (440, 232);
-const ROUND: i32 = 14;
+const ROUND: i32 = PLATE_RADIUS;
 const OK: usize = 1;
 const WORDS: [[&str; 5]; 3] = [
     [
@@ -86,7 +86,6 @@ impl Notice {
             menu: 0,
             hwnd: null_mut(),
             face: 0,
-            vidro: true,
             ctl: CTL,
         };
         ui.notice(self.lang);

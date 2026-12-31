@@ -1,4 +1,4 @@
-Suite Print 2.5 uses FFmpeg as a separate executable for video capture, encoding and remuxing.
+Suite Print 3.0 uses FFmpeg as a separate executable for video capture, encoding and remuxing.
 FFmpeg is copyright the FFmpeg developers. This build is distributed under LGPL version 3.
 The application does not link to FFmpeg libraries. See LICENSE.txt. The executable in this directory can be replaced with a compatible LGPL build.
 Build: FFmpeg N-129999-g28c10b376f-20261215, Windows x86-64, BtbN / FFmpeg-Builds (win64-lgpl)

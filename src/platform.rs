@@ -213,11 +213,6 @@ pub unsafe fn pasted(hwnd: HWND) -> String {
     }
     text
 }
-pub unsafe fn known_folder(id: u32) -> Option<PathBuf> {
-    let mut buf = [0u16; 260];
-    let ok = SHGetFolderPathW(null_mut(), id as _, null_mut(), 0, buf.as_mut_ptr()) == 0;
-    ok.then(|| PathBuf::from(from_buf(&buf)))
-}
 pub unsafe fn tray(hwnd: HWND, op: u32) {
     set_tray(hwnd, op, "Suite Print", false, false)
 }

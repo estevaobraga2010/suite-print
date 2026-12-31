@@ -13,16 +13,20 @@ using System.Windows.Shapes;
 // Same palette as src/ui.rs and same curves as src/motion.rs.
 static class Look
 {
-    // Row is a part raised from Panel; Well is a recess in it.
-    internal static readonly Color Panel=C(0x19191d), Row=C(0x222228), Well=C(0x0f0f12), Control=C(0x2a2a30), Hover=C(0x3b3b44),
-        Line=C(0x2b2b31), White=C(0xffffff), Soft=C(0xd6d6dc), Muted=C(0x9c9ca6), Faint=C(0x5e5e68), Black=C(0),
-        Accent=C(0x2b65ff), Red=C(0xff2d46), Green=C(0x00e676), Amber=C(0xffc21a);
+    // Row is a part raised from Panel; Well is a recess in it. Accent is the cream of
+    // every action, with Ink over it; Hold marks what has the keyboard.
+    internal static readonly Color Back=C(0x0e0403), Panel=C(0x240d08), Row=C(0x331a14), Well=C(0x0b0203), Control=C(0x3c2621), Hover=C(0x52392f),
+        Line=C(0x40251d), White=C(0xfff4ec), Soft=C(0xf6cdbb), Muted=C(0xd0a695), Faint=C(0x8a6558), Ink=C(0x210703),
+        Accent=C(0xfff4ec), Hold=C(0xff7e1f), Red=C(0xe5233b), Green=C(0x4fe3a0), Amber=C(0xffd05c);
+    // One radius for each kind of piece, as in the app: sheets, controls, and what is
+    // inside a control.
+    internal const double Sheet=36, Piece=14, Key=10;
     internal static Color C(int rgb) { return Color.FromRgb((byte)(rgb>>16),(byte)(rgb>>8),(byte)rgb); }
     internal static SolidColorBrush B(Color c) { return new SolidColorBrush(c); }
     internal static FontFamily Font(int language)
     {
         string more=language==3?"Microsoft YaHei UI":language==4?"Yu Gothic UI":"Segoe UI";
-        return new FontFamily(new Uri("pack://application:,,,/"),"./fonts/#Montserrat, "+more);
+        return new FontFamily(new Uri("pack://application:,,,/"),"./fonts/#Wix Madefor Display, "+more);
     }
     const string Ns=" xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' ";
     internal static object Xaml(string text)
@@ -32,11 +36,11 @@ static class Look
     }
     // Controls keep their keyboard and accessibility behaviour; only the looks are ours.
     internal static ControlTemplate Bare(string type) { return (ControlTemplate)Xaml("<ControlTemplate TargetType='"+type+"'><ContentPresenter/></ControlTemplate>"); }
-    internal static readonly Style Focus=Ring(11), RowFocus=Ring(13);
+    internal static readonly Style Focus=Ring(13), RowFocus=Ring(17);
     static Style Ring(int radius)
     {
         return (Style)Xaml("<Style><Setter Property='Control.Template'><Setter.Value><ControlTemplate><Rectangle Margin='-3' RadiusX='"+radius+"' RadiusY='"+radius
-            +"' Stroke='#4A7DFF' StrokeThickness='2'/></ControlTemplate></Setter.Value></Setter></Style>");
+            +"' Stroke='#FF7E1F' StrokeThickness='2'/></ControlTemplate></Setter.Value></Setter></Style>");
     }
     internal static TextBlock Text(double size,Color color,bool bold)
     {
@@ -45,69 +49,46 @@ static class Look
     }
 }
 
-// The glass of src/vidro.rs: sheets with a hairline on the bottom edge, raised
-// controls, recesses, and buttons filled with one colour. Nothing shines outwards.
+// The surfaces of src/vidro.rs: a fluted sheet lit from the side of the plates, and
+// flat pieces on it. Nothing shines outwards.
 enum Face { Sheet, Raised, Well, Fill }
 class Glass : Grid
 {
-    const double Sin=.5299, Cos=.8480; // 32 degrees
-    static readonly double[][] At={ new[]{0,.32,.66,1}, new[]{0,.45,.45,1}, new[]{0,.5,.5,1}, new[]{0,.5,.5,1} };
-    static readonly Color[][] Tones={
-        new[]{Look.C(0x201e1d),Look.C(0x141316),Look.C(0x141418),Look.C(0x212229)},
-        new[]{Look.C(0x26262b),Look.C(0x26262b),Look.C(0x26262b),Look.C(0x26262b)},
-        new[]{Look.C(0x08080a),Look.C(0x08080a),Look.C(0x08080a),Look.C(0x08080a)} };
     readonly double radius;
-    readonly LinearGradientBrush face=new LinearGradientBrush { MappingMode=BrushMappingMode.Absolute };
-    readonly SolidColorBrush top=Look.B(White(0)), rim=Look.B(White(0)), over=Look.B(White(0));
-    readonly double lip;
+    readonly bool sheet;
+    readonly SolidColorBrush face=Look.B(Look.Panel), over=Look.B(White(0));
+    static readonly Brush Glow=Frozen(new RadialGradientBrush(Color.FromArgb(150,0xc4,0x32,0x12),Color.FromArgb(0,0xc4,0x32,0x12)) { Center=new Point(0,.46), GradientOrigin=new Point(0,.46), RadiusX=.42, RadiusY=.40 }),
+        Flutes=Frozen(new LinearGradientBrush(new GradientStopCollection { new GradientStop(White(.05),0), new GradientStop(White(0),.45), new GradientStop(Color.FromArgb(66,0,0,0),1) },
+            new Point(0,0),new Point(22,0)) { MappingMode=BrushMappingMode.Absolute, SpreadMethod=GradientSpreadMethod.Repeat }),
+        Edge=Frozen(new LinearGradientBrush(Color.FromArgb(190,0xff,0xe0,0xcf),Color.FromArgb(64,0xff,0xe0,0xcf),new Point(.1,0),new Point(.6,1)));
     internal Glass(Face kind,Color tone,double radius,UIElement child)
     {
         this.radius=radius;
-        lip=kind==Face.Sheet?.345:kind==Face.Well?.1:0;
-        for(int i=0;i<4;i++) face.GradientStops.Add(new GradientStop());
+        sheet=kind==Face.Sheet;
         Paint(kind,tone,0);
         if(child!=null) Children.Add(child);
     }
+    static Brush Frozen(Brush b) { b.Freeze(); return b; }
     static Color White(double alpha) { return Color.FromArgb((byte)(alpha*255+.5),255,255,255); }
-    static Color[] Shades(Color c)
-    {
-        return new[]{c,c,c,c};
-    }
     /// What it is made of, now; a control changes from one to another.
     internal void Paint(Face kind,Color tone,int ms)
     {
-        Color[] to=kind==Face.Fill?Shades(tone):Tones[(int)kind];
-        for(int i=0;i<4;i++)
-        {
-            var stop=face.GradientStops[i];
-            stop.Offset=At[(int)kind][i];
-            if(ms==0) stop.Color=to[i]; else Move.Tint(stop,to[i],ms);
-        }
-        double[] lit=kind==Face.Sheet?new[]{.07,.043}:kind==Face.Raised?new[]{.047,.043}:new[]{0.0,0};
-        if(ms==0) { top.Color=White(lit[0]); rim.Color=White(lit[1]); }
-        else { Move.Tint(top,White(lit[0]),ms); Move.Tint(rim,White(lit[1]),ms); }
+        Color to=kind==Face.Sheet?Look.C(0x170605):kind==Face.Raised?Look.Control:kind==Face.Well?Look.Well:tone;
+        if(ms==0) face.Color=to; else Move.Tint(face,to,ms);
     }
     /// A little more light while the mouse is over it.
-    internal void Warm(bool on) { Move.Tint(over,White(on?.09:0),on?120:160); }
-    protected override void OnRenderSizeChanged(SizeChangedInfo info)
-    {
-        base.OnRenderSizeChanged(info);
-        double w=info.NewSize.Width, h=info.NewSize.Height, half=(w*Sin+h*Cos)/2;
-        face.StartPoint=new Point(w/2-Sin*half,h/2+Cos*half);
-        face.EndPoint=new Point(w/2+Sin*half,h/2-Cos*half);
-    }
+    internal void Warm(bool on) { Move.Tint(over,White(on?.10:0),on?120:160); }
     protected override void OnRender(DrawingContext dc)
     {
         double w=ActualWidth, h=ActualHeight;
         if(w<2 || h<2) return;
         double r=Math.Min(radius,Math.Min(w,h)/2);
-        dc.DrawRoundedRectangle(face,null,new Rect(0,0,w,h),r,r);
-        dc.DrawRoundedRectangle(over,null,new Rect(0,0,w,h),r,r);
-        dc.DrawRoundedRectangle(null,new Pen(rim,1),new Rect(.5,.5,w-1,h-1),r-.5,r-.5);
-        var edge=new CombinedGeometry(GeometryCombineMode.Exclude,new RectangleGeometry(new Rect(0,0,w,h),r,r),new RectangleGeometry(new Rect(0,1,w,h),r,r));
-        dc.DrawGeometry(top,null,edge);
-        if(lip>0) dc.DrawRectangle(new LinearGradientBrush(new GradientStopCollection {
-            new GradientStop(White(0),0), new GradientStop(White(lip),.5), new GradientStop(White(0),1) },0),null,new Rect(w*.08,h-1,w*.84,1));
+        var all=new Rect(0,0,w,h);
+        dc.DrawRoundedRectangle(face,null,all,r,r);
+        if(!sheet) { dc.DrawRoundedRectangle(over,null,all,r,r); return; }
+        dc.DrawRoundedRectangle(Glow,null,all,r,r);
+        dc.DrawRoundedRectangle(Flutes,null,all,r,r);
+        if(r>0) dc.DrawRoundedRectangle(null,new Pen(Edge,1.2),new Rect(.6,.6,w-1.2,h-1.2),r-.6,r-.6);
     }
 }
 
@@ -172,6 +153,41 @@ static class Move
     {
         Start(stop,GradientStop.ColorProperty,to,new ColorAnimation(to,TimeSpan.FromMilliseconds(ms)) { EasingFunction=new Bezier(Curve.Ease) },0,null);
     }
+    /// The wheel moves the content like the rest of the window: it leaves at once and
+    /// slows into place. More turns of the wheel only push the end further.
+    internal static void Scroll(ScrollViewer view)
+    {
+        double at=0, to=0;
+        bool moving=false;
+        TimeSpan last=TimeSpan.Zero;
+        EventHandler step=null;
+        Action stop=delegate { if(moving) CompositionTarget.Rendering-=step; moving=false; };
+        step=delegate(object o,EventArgs e) {
+            TimeSpan now=((RenderingEventArgs)e).RenderingTime;
+            if(now==last) return;
+            double dt=last==TimeSpan.Zero?.016:Math.Min(.05,(now-last).TotalSeconds);
+            last=now;
+            // Something else moved it, such as a new list going to the top.
+            if(Math.Abs(view.VerticalOffset-at)>1) { stop(); return; }
+            at+=(to-at)*(1-Math.Exp(-dt*15));
+            if(Math.Abs(to-at)<.3) { at=to; stop(); }
+            view.ScrollToVerticalOffset(at);
+        };
+        view.PreviewMouseWheel+=delegate(object o,MouseWheelEventArgs e) {
+            e.Handled=true;
+            if(!moving) at=to=view.VerticalOffset;
+            to=Math.Max(0,Math.Min(view.ScrollableHeight,to-e.Delta*.75));
+            if(Instant || Reduced) { view.ScrollToVerticalOffset(to); return; }
+            if(moving || to==at) return;
+            moving=true;
+            last=TimeSpan.Zero;
+            CompositionTarget.Rendering+=step;
+        };
+        // Whoever takes the bar or the keyboard is in charge.
+        view.PreviewMouseDown+=delegate { stop(); };
+        view.PreviewKeyDown+=delegate { stop(); };
+        view.Unloaded+=delegate { stop(); };
+    }
     /// The app's "not possible": a short, fading shake.
     internal static void Shake(TranslateTransform t)
     {
@@ -213,7 +229,7 @@ class Sink
 
 class Push : Button
 {
-    internal readonly TextBlock Words=Look.Text(15,Look.White,false);
+    internal readonly TextBlock Words=Look.Text(17,Look.White,true);
     readonly SolidColorBrush ink;
     readonly Glass face;
     internal readonly TranslateTransform Slip=new TranslateTransform();
@@ -223,19 +239,23 @@ class Push : Button
         Template=Look.Bare("Button");
         FocusVisualStyle=Look.RowFocus;
         Cursor=Cursors.Hand;
-        Height=46;
+        Height=50;
         RenderTransform=Slip;
+        ink.Color=On(tone);
         Words.TextWrapping=TextWrapping.NoWrap;
         Words.HorizontalAlignment=HorizontalAlignment.Center;
         Words.Margin=new Thickness(22,0,22,0);
-        face=new Glass(Made(tone),tone,10,Words);
+        face=new Glass(Made(tone),tone,Look.Piece,Words);
         Content=face;
         new Sink(this,face,.97);
         MouseEnter+=delegate { face.Warm(true); };
         MouseLeave+=delegate { face.Warm(false); };
     }
-    /// Grey buttons are raised glass; the others are filled with their colour.
+    /// Quiet buttons are raised from the sheet; the others are filled with their colour.
+    /// Dark words on the light colours.
+    internal static Color On(Color tone) { return tone==Look.Control||tone==Look.Red?Look.White:Look.Ink; }
     static Face Made(Color tone) { return tone==Look.Control?Face.Raised:Face.Fill; }
+    internal void Paint(Color tone) { Paint(tone,On(tone)); }
     internal void Paint(Color tone,Color text)
     {
         face.Paint(Made(tone),tone,220);
@@ -260,7 +280,7 @@ class FolderRow : Button
         FocusVisualStyle=Look.Focus;
         Cursor=Cursors.Hand;
         AutomationProperties.SetName(this,name);
-        SolidColorBrush fill=Look.B(Color.FromArgb(0,0x2a,0x2a,0x30)), ink=Look.B(Look.Soft);
+        SolidColorBrush fill=Look.B(Color.FromArgb(0,0x3c,0x26,0x21)), ink=Look.B(Look.Soft);
         var words=Look.Text(15,Look.Soft,false);
         words.Foreground=ink;
         words.Text=name;
@@ -273,13 +293,13 @@ class FolderRow : Button
         DockPanel.SetDock(icon,Dock.Left);
         dock.Children.Add(icon);
         dock.Children.Add(words);
-        var face=new Border { Background=fill, CornerRadius=new CornerRadius(7), Height=38, Child=dock };
+        var face=new Border { Background=fill, CornerRadius=new CornerRadius(Look.Key), Height=40, Child=dock };
         Content=face;
         new Sink(this,face,.985);
         MouseEnter+=delegate { Move.Tint(fill,Look.Control,100); Move.Tint(ink,Look.White,100); };
-        MouseLeave+=delegate { Move.Tint(fill,Color.FromArgb(0,0x2a,0x2a,0x30)); Move.Tint(ink,Look.Soft); };
+        MouseLeave+=delegate { Move.Tint(fill,Color.FromArgb(0,0x3c,0x26,0x21)); Move.Tint(ink,Look.Soft); };
     }
-    static readonly Color C2=Look.C(0x4a7dff);
+    static readonly Color C2=Look.Hold;
 }
 
 // Minimize and close, drawn.
@@ -293,12 +313,13 @@ class Corner : Button
         IsTabStop=false;
         AutomationProperties.SetName(this,name);
         System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(this,true);
-        SolidColorBrush fill=Look.B(Look.Black), ink=Look.B(Look.Muted);
-        Content=new Border { Background=fill, CornerRadius=new CornerRadius(7), Child=new Path { Data=Geometry.Parse(shape), Stroke=ink, StrokeThickness=1.6,
+        Color none=Color.FromArgb(0,0x3c,0x26,0x21);
+        SolidColorBrush fill=Look.B(none), ink=Look.B(Look.White);
+        Content=new Border { Background=fill, CornerRadius=new CornerRadius(Look.Key), Child=new Path { Data=Geometry.Parse(shape), Stroke=ink, StrokeThickness=2,
             StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round, Width=12, Height=12,
             HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center } };
-        MouseEnter+=delegate { Move.Tint(fill,danger?Look.Red:Look.Control,100); Move.Tint(ink,danger?Look.Black:Look.White,100); };
-        MouseLeave+=delegate { Move.Tint(fill,Look.Black); Move.Tint(ink,Look.Muted); };
+        MouseEnter+=delegate { Move.Tint(fill,danger?Look.Red:Look.Control,100); };
+        MouseLeave+=delegate { Move.Tint(fill,none); };
     }
 }
 
@@ -319,10 +340,10 @@ class Toggle : CheckBox
         Action<bool> show;
         if(tick)
         {
-            var line=new Path { Data=Geometry.Parse("M5.5,12.5 L10,17 L18.5,7.5"), Stroke=Brushes.White, StrokeThickness=2.8,
+            var line=new Path { Data=Geometry.Parse("M5.5,12.5 L10,17 L18.5,7.5"), Stroke=Look.B(Look.Ink), StrokeThickness=2.8,
                 StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round, StrokeLineJoin=PenLineJoin.Round,
                 StrokeDashArray=new DoubleCollection(new[]{7.0,7}), StrokeDashOffset=7, Opacity=0 };
-            mark=pane=new Glass(Face.Fill,Look.Hover,7,line) { Width=24, Height=24, Margin=new Thickness(0,0,14,0) };
+            mark=pane=new Glass(Face.Fill,Look.Hover,8,line) { Width=24, Height=24, Margin=new Thickness(0,0,14,0) };
             DockPanel.SetDock(mark,Dock.Left);
             show=delegate(bool on) {
                 Move.To(line,UIElement.OpacityProperty,on?1:0,on?60:120,Curve.Out);
@@ -332,16 +353,17 @@ class Toggle : CheckBox
         else
         {
             var at=new TranslateTransform();
-            var knob=new Border { Width=22, Height=22, CornerRadius=new CornerRadius(9), Background=Brushes.White, HorizontalAlignment=HorizontalAlignment.Left, Margin=new Thickness(3,0,0,0), RenderTransform=at };
-            mark=pane=new Glass(Face.Fill,Look.Hover,11,knob) { Width=50, Height=28, Margin=new Thickness(14,0,0,0) };
+            var tone=Look.B(Look.White);
+            var knob=new Border { Width=22, Height=22, CornerRadius=new CornerRadius(11), Background=tone, HorizontalAlignment=HorizontalAlignment.Left, Margin=new Thickness(3,0,0,0), RenderTransform=at };
+            mark=pane=new Glass(Face.Fill,Look.Hover,Look.Piece,knob) { Width=50, Height=28, Margin=new Thickness(14,0,0,0) };
             DockPanel.SetDock(mark,Dock.Right);
-            show=delegate(bool on) { Move.To(at,TranslateTransform.XProperty,on?22:0,200,Curve.Out); };
+            show=delegate(bool on) { Move.To(at,TranslateTransform.XProperty,on?22:0,200,Curve.Out); Move.Tint(tone,on?Look.Ink:Look.White,160); };
         }
         mark.VerticalAlignment=VerticalAlignment.Center;
         dock.Children.Add(mark);
         dock.Children.Add(Words);
         dock.Margin=new Thickness(16,0,16,0);
-        var face=new Glass(Face.Raised,Look.Row,10,dock) { MinHeight=54 };
+        var face=new Glass(Face.Raised,Look.Row,Look.Piece,dock) { MinHeight=56 };
         Content=face;
         new Sink(this,face,.985);
         RoutedEventHandler change=delegate {
@@ -357,7 +379,7 @@ class Toggle : CheckBox
     internal void Say(string text) { AutomationProperties.SetName(this,text); Move.Words(Words,text); }
 }
 
-// One of a few choices; the blue bar slides to the chosen one.
+// One of a few choices; the light bar slides to the chosen one.
 class Choices : Grid
 {
     const double Step=50;
@@ -368,8 +390,8 @@ class Choices : Grid
     {
         at.Y=chosen*Step;
         // A recess with the chosen one raised in it, like the choices of the app.
-        Children.Add(new Glass(Face.Well,Look.Well,12,null));
-        Children.Add(new Glass(Face.Fill,Look.Accent,8,null) { Height=Step, Margin=new Thickness(4), VerticalAlignment=VerticalAlignment.Top, RenderTransform=at });
+        Children.Add(new Glass(Face.Well,Look.Well,Look.Piece,null));
+        Children.Add(new Glass(Face.Fill,Look.Accent,Look.Key,null) { Height=Step, Margin=new Thickness(4), VerticalAlignment=VerticalAlignment.Top, RenderTransform=at });
         var list=new StackPanel { Margin=new Thickness(4) };
         Children.Add(list);
         KeyboardNavigation.SetDirectionalNavigation(list,KeyboardNavigationMode.Cycle);
@@ -377,13 +399,13 @@ class Choices : Grid
         for(int i=0;i<names.Length;i++)
         {
             int index=i;
-            var words=Look.Text(15,i==chosen?Look.White:Look.Soft,false);
+            var words=Look.Text(17,i==chosen?Look.Ink:Look.Soft,true);
             // Each language in its own script, whatever the current one.
             words.FontFamily=Look.Font(i);
             words.Text=names[i];
             var ink=(SolidColorBrush)words.Foreground;
             var glow=Look.B(Color.FromArgb(0,255,255,255));
-            var face=new Border { Height=Step, CornerRadius=new CornerRadius(8), Background=glow, Padding=new Thickness(16,0,16,0), Child=words };
+            var face=new Border { Height=Step, CornerRadius=new CornerRadius(Look.Key), Background=glow, Padding=new Thickness(16,0,16,0), Child=words };
             var row=new RadioButton { Template=Look.Bare("RadioButton"), FocusVisualStyle=Look.Focus, Cursor=Cursors.Hand, Content=face, IsChecked=i==chosen };
             AutomationProperties.SetName(row,names[i]);
             new Sink(row,face,.985);
@@ -392,7 +414,7 @@ class Choices : Grid
             row.GotKeyboardFocus+=delegate { if(Keyboard.IsKeyDown(Key.Up)||Keyboard.IsKeyDown(Key.Down)) row.IsChecked=true; };
             row.Unchecked+=delegate { Move.Tint(ink,Look.Soft); };
             row.Checked+=delegate {
-                Move.Tint(ink,Look.White);
+                Move.Tint(ink,Look.Ink);
                 Move.Tint(glow,Color.FromArgb(0,255,255,255));
                 Move.To(at,TranslateTransform.YProperty,index*Step,220,Curve.Out);
                 if(Chosen!=null) Chosen(index);
@@ -404,61 +426,135 @@ class Choices : Grid
     internal void Choose(int i) { rows[i].IsChecked=true; }
 }
 
-// The capture mark of the icon (tools/icon.mjs), alive: it focuses, looks at the
-// mouse, shows the progress and ends as a tick.
+// The scene of the app, flat: plates in a fan and, on the first one, the corners of
+// the viewfinder and the ball. The plates stay still; they open while something is
+// being done. The ball follows the mouse, shows the progress and ends as a tick.
 class Mark : Canvas
 {
-    const double S=230, Half=.292*S, Bend=.1*S, Gap=.125*S, Lens=.132*S;
-    const double Ring=.196*S, Thick=9, Round=2*Math.PI*(Ring-Thick/2)/Thick;
-    readonly TranslateTransform[] corners=new TranslateTransform[4];
-    readonly Path[] arms=new Path[4];
-    readonly SolidColorBrush light=Look.B(Look.Accent), arc=Look.B(Look.Accent), arcBack=Look.B(Look.Control);
+    const double S=186, Half=.292*S, Bend=.155*S, Gap=.125*S, Lens=.125*S;
+    const double Ring=.196*S, Thick=8, Round=2*Math.PI*(Ring-Thick/2)/Thick;
+    const double CX=156, CY=104;
+    const int N=8;
+    readonly TranslateTransform[] corners=new TranslateTransform[4], away=new TranslateTransform[N];
+    readonly ScaleTransform[] grown=new ScaleTransform[N];
+    readonly Canvas[] arms=new Canvas[4];
+    readonly SolidColorBrush arc=Look.B(Look.Accent), arcBack=Look.B(Color.FromArgb(70,0x21,0x07,0x03));
+    readonly GradientStop shine=new GradientStop(Shade(Look.Accent,1),0), body=new GradientStop(Shade(Look.Accent,0),.45), dark=new GradientStop(Shade(Look.Accent,-1),1);
     readonly ScaleTransform size=new ScaleTransform(1,1);
     readonly TranslateTransform gaze=new TranslateTransform(), slip=new TranslateTransform();
     readonly Ellipse ring, back;
+    readonly Canvas lens;
     readonly Path tick;
     Point want;
     bool looking, resting;
     static readonly int[] X={-1,1,1,-1}, Y={-1,-1,1,1};
     internal Mark()
     {
-        Width=Height=S;
+        Width=2*CX; Height=2*CY;
         RenderTransform=slip;
+        // From the last to the first. All have the same shape, smaller and further.
+        var shape=Sheet();
+        for(int i=N-1;i>=0;i--)
+        {
+            away[i]=new TranslateTransform();
+            grown[i]=new ScaleTransform(Math.Pow(.972,i),Math.Pow(.972,i));
+            var both=new TransformGroup();
+            both.Children.Add(grown[i]);
+            both.Children.Add(away[i]);
+            double t=i/(N-1.0);
+            Color light=Mix(Look.C(0xff9a2e),Look.C(0xd9331a),t), deep=Mix(Look.C(0xff5a14),Look.C(0x7c160c),t);
+            var plate=new Path { Data=shape, RenderTransform=both, StrokeThickness=1.4,
+                Fill=new LinearGradientBrush(light,deep,new Point(.1,0),new Point(.75,1)) { Opacity=.95 },
+                Stroke=new LinearGradientBrush(Color.FromArgb(210,0xff,0xc9,0x86),Color.FromArgb(70,0xff,0x9a,0x50),new Point(.2,0),new Point(.6,1)) };
+            Add(plate,this);
+        }
+        Fan(1,0,Curve.Out);
         for(int i=0;i<4;i++)
         {
-            string shape=string.Format(System.Globalization.CultureInfo.InvariantCulture,"M{0},{1} L{2},{1} A{3},{3} 0 0 {6} {4},{5} L{4},{7}",
+            string path=string.Format(System.Globalization.CultureInfo.InvariantCulture,"M{0},{1} L{2},{1} A{3},{3} 0 0 {6} {4},{5} L{4},{7}",
                 X[i]*Gap,Y[i]*Half,X[i]*(Half-Bend),Bend,X[i]*Half,Y[i]*(Half-Bend),X[i]*Y[i]>0?0:1,Y[i]*Gap);
             corners[i]=new TranslateTransform();
-            arms[i]=new Path { Data=Geometry.Parse(shape), Stroke=Brushes.White, StrokeThickness=.092*S, StrokeStartLineCap=PenLineCap.Round,
-                StrokeEndLineCap=PenLineCap.Round, RenderTransform=corners[i] };
-            SetLeft(arms[i],S/2); SetTop(arms[i],S/2);
-            Children.Add(arms[i]);
+            arms[i]=new Canvas { RenderTransform=corners[i] };
+            Add(arms[i],this);
+            // The shadow it leaves on the plate, then the piece with its lit side.
+            Bar(path,Look.B(Color.FromArgb(76,0x5a,0x16,0x04)),5,arms[i]);
+            Bar(path,Look.B(Look.C(0xcdb9a8)),1.2,arms[i]);
+            Bar(path,Look.B(Look.White),0,arms[i]);
         }
-        back=Circle(Ring,null,arcBack);
-        ring=Circle(Ring,null,arc);
+        back=Circle(Ring,null,arcBack,this);
+        ring=Circle(Ring,null,arc,this);
         ring.StrokeDashArray=new DoubleCollection(new[]{Round,Round});
         ring.StrokeDashOffset=Round;
         ring.StrokeDashCap=PenLineCap.Flat;
         ring.RenderTransformOrigin=new Point(.5,.5);
         ring.RenderTransform=new RotateTransform(-90);
         back.Opacity=ring.Opacity=0;
-        var lens=Circle(Lens,light,null);
-        lens.RenderTransformOrigin=new Point(.5,.5);
-        var both=new TransformGroup();
-        both.Children.Add(size);
-        both.Children.Add(gaze);
-        lens.RenderTransform=both;
-        tick=new Path { Data=Geometry.Parse("M-19,1 L-6,14 L20,-13"), Stroke=Brushes.Black, StrokeThickness=9, StrokeStartLineCap=PenLineCap.Round,
+        var move=new TransformGroup();
+        move.Children.Add(size);
+        move.Children.Add(gaze);
+        lens=new Canvas { RenderTransform=move };
+        Add(lens,this);
+        var under=Circle(Lens*1.12,new RadialGradientBrush(Color.FromArgb(120,0x5a,0x16,0x04),Color.FromArgb(0,0x5a,0x16,0x04)),null,lens);
+        SetTop(under,GetTop(under)+7);
+        var ball=new RadialGradientBrush { GradientOrigin=new Point(.36,.28), Center=new Point(.45,.42), RadiusX=.62, RadiusY=.62 };
+        foreach(var stop in new[]{shine,body,dark}) ball.GradientStops.Add(stop);
+        Circle(Lens,ball,null,lens);
+        tick=new Path { Data=Geometry.Parse("M-15.4,.8 L-4.9,11.3 L16.2,-10.5"), Stroke=Look.B(Look.Ink), StrokeThickness=7.3, StrokeStartLineCap=PenLineCap.Round,
             StrokeEndLineCap=PenLineCap.Round, StrokeLineJoin=PenLineJoin.Round, StrokeDashArray=new DoubleCollection(new[]{6.6,6.6}), StrokeDashOffset=6.6, Opacity=0 };
-        SetLeft(tick,S/2); SetTop(tick,S/2);
-        Children.Add(tick);
+        Add(tick,this);
     }
-    Ellipse Circle(double r,Brush fill,Brush stroke)
+    static Color Mix(Color a,Color b,double t)
+    {
+        return Color.FromRgb((byte)(a.R+(b.R-a.R)*t),(byte)(a.G+(b.G-a.G)*t),(byte)(a.B+(b.B-a.B)*t));
+    }
+    static Color Shade(Color c,int side) { return side>0?Mix(c,Look.C(0xffffff),.45):side<0?Mix(c,Look.C(0x4a1206),.42):c; }
+    void Add(UIElement e,Canvas into) { if(into==this) { SetLeft(e,CX); SetTop(e,CY); } into.Children.Add(e); }
+    static void Bar(string path,Brush brush,double down,Canvas into)
+    {
+        var p=new Path { Data=Geometry.Parse(path), Stroke=brush, StrokeThickness=.078*S, StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round };
+        SetTop(p,down);
+        into.Children.Add(p);
+    }
+    Ellipse Circle(double r,Brush fill,Brush stroke,Canvas into)
     {
         var e=new Ellipse { Width=2*r, Height=2*r, Fill=fill, Stroke=stroke, StrokeThickness=stroke==null?0:Thick };
-        SetLeft(e,S/2-r); SetTop(e,S/2-r);
-        Children.Add(e);
+        double x=into==this?CX:0, y=into==this?CY:0;
+        SetLeft(e,x-r); SetTop(e,y-r);
+        into.Children.Add(e);
         return e;
+    }
+    /// The first plate as the app shows it: turned a little, so its sides lean.
+    static Geometry Sheet()
+    {
+        Point[] at={new Point(-146,-84),new Point(112,-74),new Point(117,75),new Point(-139,93)};
+        const double R=24;
+        var g=new StreamGeometry();
+        using(var c=g.Open()) for(int i=0;i<4;i++)
+        {
+            Point p=at[i];
+            Vector a=at[(i+3)%4]-p, b=at[(i+1)%4]-p;
+            a.Normalize(); b.Normalize();
+            if(i==0) c.BeginFigure(p+a*R,true,true); else c.LineTo(p+a*R,true,true);
+            c.BezierTo(p+a*R*.45,p+b*R*.45,p+b*R,true,true);
+        }
+        g.Freeze();
+        return g;
+    }
+    /// How far apart the plates are: 1 at rest.
+    void Fan(double open,int ms,Curve curve,int each=0)
+    {
+        for(int i=1;i<N;i++)
+        {
+            double x=open*30*(1-Math.Pow(.93,i))/.07, y=-x*.035;
+            if(ms==0) { away[i].X=x; away[i].Y=y; continue; }
+            Move.To(away[i],TranslateTransform.XProperty,x,ms,curve,i*each);
+            Move.To(away[i],TranslateTransform.YProperty,y,ms,curve,i*each);
+        }
+    }
+    void Grow(double to,int ms,Curve curve)
+    {
+        Move.To(grown[0],ScaleTransform.ScaleXProperty,to,ms,curve);
+        Move.To(grown[0],ScaleTransform.ScaleYProperty,to,ms,curve);
     }
     void Open(double by,int ms,Curve curve)
     {
@@ -473,75 +569,96 @@ class Mark : Canvas
         Move.To(size,ScaleTransform.ScaleXProperty,to,ms,curve,delay);
         Move.To(size,ScaleTransform.ScaleYProperty,to,ms,curve,delay);
     }
-    /// First sight: the frame closes on the lens, which lights up.
+    /// First sight: the plates open, the frame closes on the ball, which comes up.
     internal void Enter()
     {
+        if(!Move.Instant && !Move.Reduced) { Fan(.15,0,Curve.Out); Fan(1,620,Curve.Out,22); }
         for(int i=0;i<4;i++)
         {
             Move.From(arms[i],OpacityProperty,0,1,300,Curve.Out,60+i*45);
-            Move.From(corners[i],TranslateTransform.XProperty,X[i]*30,0,620,Curve.Out,60+i*45);
-            Move.From(corners[i],TranslateTransform.YProperty,Y[i]*30,0,620,Curve.Out,60+i*45);
+            Move.From(corners[i],TranslateTransform.XProperty,X[i]*24,0,620,Curve.Out,60+i*45);
+            Move.From(corners[i],TranslateTransform.YProperty,Y[i]*24,0,620,Curve.Out,60+i*45);
         }
         Move.From(size,ScaleTransform.ScaleXProperty,.7,1,460,Curve.Back,340);
         Move.From(size,ScaleTransform.ScaleYProperty,.7,1,460,Curve.Back,340);
-        var lens=(UIElement)Children[6];
         Move.From(lens,OpacityProperty,0,1,200,Curve.Out,340);
     }
-    /// Shutter: the frame closes for an instant at each step.
+    /// Shutter: the frame closes and the plates gather for an instant at each step.
     internal void Snap()
     {
         if(Move.Instant || Move.Reduced) return;
-        for(int i=0;i<4;i++) foreach(bool x in new[]{true,false})
+        for(int i=0;i<4;i++) foreach(bool x in new[]{true,false}) Beat(corners[i],x,0,(x?X[i]:Y[i])*-6);
+        for(int i=1;i<N;i++) foreach(bool x in new[]{true,false})
         {
-            var a=new DoubleAnimationUsingKeyFrames();
-            a.KeyFrames.Add(new EasingDoubleKeyFrame((x?X[i]:Y[i])*-7,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(90)),new Bezier(Curve.Out)));
-            a.KeyFrames.Add(new EasingDoubleKeyFrame(0,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(330)),new Bezier(Curve.Out)));
-            corners[i].BeginAnimation(x?TranslateTransform.XProperty:TranslateTransform.YProperty,a);
+            double rest=30*(1-Math.Pow(.93,i))/.07*(x?1:-.035);
+            Beat(away[i],x,rest,rest*.55);
         }
     }
-    internal void Tone(Color c) { Move.Tint(light,c,260); }
+    static void Beat(TranslateTransform t,bool x,double rest,double to)
+    {
+        var a=new DoubleAnimationUsingKeyFrames();
+        a.KeyFrames.Add(new EasingDoubleKeyFrame(to,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(90)),new Bezier(Curve.Out)));
+        a.KeyFrames.Add(new EasingDoubleKeyFrame(rest,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(380)),new Bezier(Curve.Out)));
+        t.BeginAnimation(x?TranslateTransform.XProperty:TranslateTransform.YProperty,a);
+    }
+    internal void Tone(Color c)
+    {
+        Move.Tint(shine,Shade(c,1),260);
+        Move.Tint(body,c,260);
+        Move.Tint(dark,Shade(c,-1),260);
+    }
     internal void Refuse() { Move.Shake(slip); }
-    /// The lens gives room to the ring of progress.
+    /// The ball gives room to the ring of progress, and the first plate comes forward.
     internal void Work(Color c)
     {
         resting=true; want=new Point(); Wake();
         Move.Tint(arc,c,1);
         Tone(c);
-        Open(9,320,Curve.Out);
-        Swell(.62,320,Curve.Out);
+        Open(7,320,Curve.Out);
+        Grow(1.05,320,Curve.Out);
+        Swell(.6,320,Curve.Out);
         Move.To(back,OpacityProperty,1,200,Curve.Out,80);
         Move.To(ring,OpacityProperty,1,200,Curve.Out,80);
         Move.From(ring,Shape.StrokeDashOffsetProperty,Round,Round,1,Curve.Out);
     }
-    internal void Progress(double p,int ms) { Move.To(ring,Shape.StrokeDashOffsetProperty,Round*(1-p),ms,Curve.Out); }
+    /// The fan opens with the bytes, never ahead of them.
+    internal void Progress(double p,int ms)
+    {
+        Move.To(ring,Shape.StrokeDashOffsetProperty,Round*(1-p),ms,Curve.Out);
+        Fan(1+.45*p,Math.Max(1,ms),Curve.Out);
+    }
     /// It did not work: back to how it was.
     internal void Rest(Color c)
     {
         resting=false;
         Tone(c);
         Open(0,260,Curve.Out);
+        Fan(1,260,Curve.Out);
+        Grow(1,260,Curve.Out);
         Swell(1,260,Curve.Out);
         Move.To(back,OpacityProperty,0,140,Curve.Out);
         Move.To(ring,OpacityProperty,0,140,Curve.Out);
     }
-    /// The one celebration: the lens fills the ring and becomes a tick.
+    /// The one celebration: the ball fills the ring and becomes a tick.
     internal void Finish(Color c)
     {
         Tone(c);
-        Move.Tint(arc,c,260);
-        Move.Tint(arcBack,c,260);
+        Move.To(back,OpacityProperty,0,200,Curve.Out,120);
+        Move.To(ring,OpacityProperty,0,200,Curve.Out,120);
         Open(0,460,Curve.Back);
+        Fan(1,520,Curve.Back,14);
+        Grow(1,460,Curve.Out);
         Swell(Ring/Lens,460,Curve.Back);
         Move.To(tick,OpacityProperty,1,60,Curve.Out,220);
         Move.To(tick,Shape.StrokeDashOffsetProperty,0,340,Curve.Out,220);
     }
-    /// The lens follows the mouse a little, with some inertia.
+    /// The ball follows the mouse a little, with some inertia.
     internal void LookAt(Point p)
     {
         if(resting || Move.Reduced || Move.Instant) return;
-        Vector v=p-new Point(S/2,S/2);
+        Vector v=p-new Point(CX,CY);
         double far=v.Length;
-        want=far<1?new Point():(Point)(v/far*Math.Min(9,far/28));
+        want=far<1?new Point():(Point)(v/far*Math.Min(11,far/24));
         Wake();
     }
     internal void LookAhead() { if(!resting) { want=new Point(); Wake(); } }
